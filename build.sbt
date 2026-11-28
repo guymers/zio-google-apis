@@ -1,10 +1,10 @@
 // format: off
 
 val grpcVersion = "1.83.1"
-val googleCommonProtosVersion = "2.81.0"
-val googleOauth2HttpVersion = "1.57.0"
-val logbackVersion = "1.6.6"
-val nettyVersion = "4.2.20.Final"
+val googleCommonProtosVersion = "2.82.0"
+val googleOauth2HttpVersion = "1.58.0"
+val logbackVersion = "1.6.8"
+val nettyVersion = "4.2.21.Final"
 val protobufVersion = "4.36.2"
 val zioVersion = "2.1.27"
 
@@ -22,6 +22,9 @@ scmInfo := Some(ScmInfo(
 
 scalaVersion := "3.3.9"
 versionScheme := Some("early-semver")
+
+// need to stay on an LTS version
+dependencyUpdatesFilter -= moduleFilter(organization = "org.scala-lang", name = "scala3-library")
 
 scalacOptions ++= Seq(
   "-deprecation",
@@ -112,7 +115,6 @@ lazy val benchmark = project.in(file("benchmark"))
   .enablePlugins(JmhPlugin)
   .disablePlugins(MimaPlugin)
 
-lazy val codegenPluginJar = taskKey[HashedVirtualFileRef]("The protoc plugin jar")
 lazy val codegenProtocPlugin = taskKey[HashedVirtualFileRef]("Builds a protoc plugin script")
 lazy val invalidateProtocCache = taskKey[Unit]("Deletes the cached protoc output when the codegen plugin changes")
 
@@ -127,18 +129,18 @@ lazy val codegen = project.in(file("codegen"))
       "com.google.api.grpc" % "proto-google-common-protos" % googleCommonProtosVersion,
     ),
     assembly / mainClass := Some("zga.codegen.Plugin"),
-    // `assembly` is transient, re-expose it so the jar is part of the cache input
-    codegenPluginJar := Def.uncached(assembly.value),
-    codegenProtocPlugin := {
+    // the script is written into `target`, which sbt excludes from the cache input as a transient
+    // key, so caching it could restore a stale path; writing it is cheap, so run it every time
+    codegenProtocPlugin := Def.uncached {
       val conv = fileConverter.value
-      val jar = codegenPluginJar.value
+      val jar = assembly.value
       val script = s"""|#!/bin/sh
                        |exec java -jar '${conv.toPath(jar)}'
                        |""".stripMargin
       val scriptFile = target.value / "protoc-plugin.sh"
       IO.write(scriptFile, script)
       scriptFile.setExecutable(true)
-      Def.declareOutput(conv.toVirtualFile(scriptFile.toPath))
+      conv.toVirtualFile(scriptFile.toPath)
     },
   )
 
@@ -317,7 +319,7 @@ lazy val iam = project.in(file("deps/iam"))
   .settings(Seq(
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % zioVersion,
-      "com.google.api.grpc" % "proto-google-iam-v1" % "1.76.0" % ProtobufConfig.name,
+      "com.google.api.grpc" % "proto-google-iam-v1" % "1.77.0" % ProtobufConfig.name,
     ),
   ))
   .settings(compileExternalProtoFiles(_ / "google" / "iam"))
@@ -349,7 +351,7 @@ def protoPlugin(options: Map[String, String]) =
   // to the codegen plugin behind the script. Drop that cache when the plugin jar changes, so `compile`
   // regenerates without a manual `clean`.
   invalidateProtocCache := Def.uncached {
-    val pluginHash = (codegen / codegenPluginJar).value.contentHashStr
+    val pluginHash = (codegen / assembly).value.contentHashStr
     val cacheDirectory = (ProtobufConfig / protobufGenerate / streams).value.cacheDirectory
     val stampFile = cacheDirectory / "zga-protoc-plugin.hash"
     if (!stampFile.isFile || IO.read(stampFile) != pluginHash) {
