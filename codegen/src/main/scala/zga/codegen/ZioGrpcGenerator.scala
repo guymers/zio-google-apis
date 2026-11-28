@@ -157,9 +157,11 @@ object ZioGrpcGenerator {
     comment.map(Comments.formatAsScaladoc(_, ListMap.empty) + "\n").getOrElse("")
   }
 
+  private def omitsRequest(method: MethodDescriptor) = !method.isClientStreaming && method.getInputType.isEmpty
+
   private def signature(method: MethodDescriptor) = {
     s"""def ${methodName(method)}${methodTypeParams(method)}(
-      |  ${if (method.getInputType.isEmpty) "" else s"request: ${methodInType(method)},"}
+      |  ${if (omitsRequest(method)) "" else s"request: ${methodInType(method)},"}
       |  deadline: => _root_.scala.Option[$Deadline] = _root_.scala.None
       |)(using $Trace): ${methodOutType(method)}""".stripMargin
   }
@@ -181,7 +183,7 @@ object ZioGrpcGenerator {
       case _ => s"$ClientCalls.unary"
     }
     val headers = s"auth.metadata(channel.channel.authority, ${Utils.escapeScalaString(serviceName)})"
-    val requestCallArg = if (method.getInputType.isEmpty) method.getInputType.scalaPath else "request"
+    val requestCallArg = if (omitsRequest(method)) method.getInputType.scalaPath else "request"
     val routing =
       if (routingParameters.get(method).isEmpty) "_root_.scala.Nil" else s"$clientName.Grpc.${routingConstantName(method)}"
     s"""${signature(method)} = {
