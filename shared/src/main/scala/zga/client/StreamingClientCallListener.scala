@@ -23,9 +23,9 @@ class StreamingClientCallListener[Res] private[client] (
   queue: Queue[Take[Error, Res]],
 ) extends ClientCall.Listener[Res] {
 
-  override def onMessage(message: Res) = offer(Take.single(message))
+  override def onMessage(message: Res) = offer(Error.emptyMetadata)(Take.single(message))
 
-  override def onClose(status: Status, trailers: Metadata) = offer {
+  override def onClose(status: Status, trailers: Metadata) = offer(Option(trailers).getOrElse(Error.emptyMetadata)) {
     if (status.isOk) {
       Take.end
     } else {
@@ -35,13 +35,13 @@ class StreamingClientCallListener[Res] private[client] (
 
   // `offer` on a queue that has been shutdown returns an interrupted cause,
   // ignore it to avoid throwing inside the gRPC callback
-  private def offer(take: => Take[Error, Res]) = Unsafe.unsafe { unsafe ?=>
+  private def offer(trailers: => Metadata)(take: => Take[Error, Res]) = Unsafe.unsafe { unsafe ?=>
     runtime.unsafe.run[Nothing, Unit] {
       ZIO.succeed(take).flatMap(queue.offer(_)).unit.catchAllCause { cause =>
         if (cause.isInterruptedOnly) {
           ZIO.unit
         } else {
-          queue.offer(Take.failCause(Cause.fail(CallbackFailure(cause, Error.emptyMetadata)))).unit.catchAllCause(_ => ZIO.unit)
+          queue.offer(Take.failCause(Cause.fail(CallbackFailure(cause, trailers)))).unit.catchAllCause(_ => ZIO.unit)
         }
       }
     }.getOrThrow()
