@@ -4,8 +4,7 @@ package zga.codectest;
 
 option java_outer_classname = "Proto2Java";
 
-// a closed enum, which drops numbers it does not know; as a map value it has to
-// start at 0
+// a closed enum, which drops numbers it does not know; as a map value it has to start at 0
 enum Size {
   SIZE_UNSPECIFIED = 0;
   SMALL = 1;
@@ -22,6 +21,15 @@ enum Level {
 message Levels {
   optional Level single = 1;
   repeated Level many = 2;
+}
+
+// a single value, numbered away from zero, so the only number it knows is not its ordinal
+enum Only {
+  ONLY = 7;
+}
+
+message Onlys {
+  optional Only only = 1;
 }
 
 // proto2 packs repeated scalars only when asked to
@@ -46,8 +54,7 @@ message ClosedEnums {
   }
 }
 
-// a recursive message, whose fields have presence and whose strings are not
-// validated as UTF-8
+// a recursive message, whose fields have presence and whose strings are not validated as UTF-8
 message Node {
   optional string name = 1;
   optional int32 number = 2;

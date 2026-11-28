@@ -13,7 +13,6 @@ object Generator {
   private val ReservedEnumMemberNames = Set(
     "fromValue",
     "name",
-    "valueMap",
     "numbers",
     "values",
     "valueOf",
@@ -130,14 +129,55 @@ object Generator {
    * itself when the numbers count up from zero, otherwise the `numbers` array.
    */
   private def printEnumNumbers(e: Descriptors.EnumDescriptor, numbersRef: String) = {
-    val numbers = e.getValues.asScala.map(_.getNumber)
     // qualify `this.ordinal` to ensure an open enum value named `ordinal` does not shadow it
-    if (numbers.zipWithIndex.forall(_ == _)) {
+    if (isOrdinalNumbered(e)) {
       ("def value: _root_.scala.Int = this.ordinal", "")
-    } else (
-      s"def value: _root_.scala.Int = $numbersRef(this.ordinal)",
-      s"\n  private val numbers = _root_.scala.Array[_root_.scala.Int](${numbers.mkString(", ")})",
-    )
+    } else {
+      val numbers = e.getValues.asScala.map(_.getNumber)
+      (
+        s"def value: _root_.scala.Int = $numbersRef(this.ordinal)",
+        s"\n  private val numbers = _root_.scala.Array[_root_.scala.Int](${numbers.mkString(", ")})",
+      )
+    }
+  }
+
+  /**
+   * Maps a wire number to its enum value. When the numbers count up from zero,
+   * the number is the ordinal itself; otherwise a switch dispatches each
+   * distinct number to the ordinal of the first value declared with it, as in
+   * protobuf-java.
+   */
+  private def printEnumFromValue(
+    e: Descriptors.EnumDescriptor,
+    enumRef: String,
+    returnType: String,
+    wrap: String => String,
+    unknown: String,
+  ) = {
+    val values = e.getValues.asScala
+    val body = if (isOrdinalNumbered(e)) {
+      s"if (v >= 0 && v < ${values.size}) ${wrap(s"$enumRef.fromOrdinal(v)")} else $unknown"
+    } else {
+      // the first value declared with a number wins, as in protobuf-java
+      val byNumber = values.map(_.getNumber).zipWithIndex.distinctBy(_._1)
+      if (byNumber.size == 1) {
+        val (number, ordinal) = byNumber.head
+        s"if (v == $number) ${wrap(s"$enumRef.fromOrdinal($ordinal)")} else $unknown"
+      } else {
+        val cases = byNumber.map { (number, ordinal) =>
+          s"    case $number => ${wrap(s"$enumRef.fromOrdinal($ordinal)")}"
+        }.mkString("\n")
+        s"""(v: @_root_.scala.annotation.switch) match {
+          |$cases
+          |    case _ => $unknown
+          |  }""".stripMargin
+      }
+    }
+    s"def fromValue(v: _root_.scala.Int): $returnType = $body"
+  }
+
+  private def isOrdinalNumbered(e: Descriptors.EnumDescriptor) = {
+    e.getValues.asScala.zipWithIndex.forall { (v, i) => v.getNumber == i }
   }
 
   /**
@@ -167,6 +207,7 @@ object Generator {
     val enumType = e.scalaType
     val values = printEnumValues(e, ReservedEnumMemberNames ++ Set("Recognized", "Unrecognized"))
     val (valueMethod, numbers) = printEnumNumbers(e, "numbers")
+    val fromValue = printEnumFromValue(e, "Recognized", enumType, identity, "Unrecognized(v)")
 
     s"""
       |${enumComment(e)}
@@ -184,9 +225,7 @@ object Generator {
       |
       |  case class Unrecognized private[$enumName] (value: _root_.scala.Int) extends $enumType
       |$numbers
-      |  // the first of values sharing a number wins, as in protobuf-java
-      |  private val valueMap = Recognized.values.reverseIterator.map(v => v.value -> v).toMap
-      |  def fromValue(v: _root_.scala.Int): $enumType = valueMap.getOrElse(v, Unrecognized(v))
+      |  $fromValue
       |}
       |""".stripMargin
   }
@@ -200,6 +239,7 @@ object Generator {
     val enumName = Utils.escapeScalaKeyword(e.getName)
     val values = printEnumValues(e, ReservedEnumMemberNames)
     val (valueMethod, numbers) = printEnumNumbers(e, s"$enumName.numbers")
+    val fromValue = printEnumFromValue(e, enumName, s"_root_.scala.Option[$enumName]", v => s"_root_.scala.Some($v)", "_root_.scala.None")
 
     s"""
       |${enumComment(e)}
@@ -210,9 +250,7 @@ object Generator {
       |  $nameMethod
       |}
       |object $enumName {$numbers
-      |  // the first of values sharing a number wins, as in protobuf-java
-      |  private val valueMap = $enumName.values.reverseIterator.map(v => v.value -> v).toMap
-      |  def fromValue(v: _root_.scala.Int): _root_.scala.Option[$enumName] = valueMap.get(v)
+      |  $fromValue
       |}
       |""".stripMargin
   }

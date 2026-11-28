@@ -564,7 +564,10 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(output.contains("def name: _root_.scala.Predef.String = toString")) &&
         assertTrue(output.contains("export Recognized.*")) &&
         assertTrue(output.contains("case class Unrecognized private[Kind] (value: _root_.scala.Int) extends _root_.test.Kind")) &&
-        assertTrue(output.contains("def fromValue(v: _root_.scala.Int): _root_.test.Kind = valueMap.getOrElse(v, Unrecognized(v))"))
+        assertTrue(
+          output.contains("def fromValue(v: _root_.scala.Int): _root_.test.Kind = if (v >= 0 && v < 1) Recognized.fromOrdinal(v) else Unrecognized(v)"),
+        ) &&
+        assertTrue(!output.contains("valueMap"))
       },
       test("a closed enum is a plain enum") {
         val output = Generator.printFile(Descriptors.FileDescriptor.buildFrom(enumFile("VALUE", "proto2"), Array.empty))
@@ -573,18 +576,51 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(output.contains("def value: _root_.scala.Int = this.ordinal")) &&
         assertTrue(output.contains("def name: _root_.scala.Predef.String = toString")) &&
         assertTrue(!output.contains("Unrecognized")) &&
-        assertTrue(output.contains("def fromValue(v: _root_.scala.Int): _root_.scala.Option[Kind] = valueMap.get(v)"))
+        assertTrue(output.contains(
+          "def fromValue(v: _root_.scala.Int): _root_.scala.Option[Kind] = if (v >= 0 && v < 1) _root_.scala.Some(Kind.fromOrdinal(v)) else _root_.scala.None",
+        )) &&
+        assertTrue(!output.contains("valueMap"))
       },
       test("values numbered other than by ordinal look up their numbers") {
         val proto = enumFile("VALUE").toBuilder
-        proto.getEnumTypeBuilder(0).addValue(EnumValueDescriptorProto.newBuilder.setName("OTHER").setNumber(5))
+        proto.getEnumTypeBuilder(0)
+          .setOptions(com.google.protobuf.DescriptorProtos.EnumOptions.newBuilder.setAllowAlias(true))
+          .addValue(EnumValueDescriptorProto.newBuilder.setName("OTHER").setNumber(5))
+          .addValue(EnumValueDescriptorProto.newBuilder.setName("ALIAS").setNumber(5))
         val open = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto.build(), Array.empty))
         proto.setSyntax("proto2")
         val closed = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto.build(), Array.empty))
         assertTrue(open.contains("def value: _root_.scala.Int = numbers(this.ordinal)")) &&
-        assertTrue(open.contains("private val numbers = _root_.scala.Array[_root_.scala.Int](0, 5)")) &&
+        assertTrue(open.contains("private val numbers = _root_.scala.Array[_root_.scala.Int](0, 5, 5)")) &&
+        assertTrue(
+          trimmed(open).contains(
+            """def fromValue(v: _root_.scala.Int): _root_.test.Kind = (v: @_root_.scala.annotation.switch) match {
+              |case 0 => Recognized.fromOrdinal(0)
+              |case 5 => Recognized.fromOrdinal(1)
+              |case _ => Unrecognized(v)
+              |}""".stripMargin,
+          ),
+        ) &&
         assertTrue(closed.contains("def value: _root_.scala.Int = Kind.numbers(this.ordinal)")) &&
-        assertTrue(closed.contains("private val numbers = _root_.scala.Array[_root_.scala.Int](0, 5)"))
+        assertTrue(closed.contains("private val numbers = _root_.scala.Array[_root_.scala.Int](0, 5, 5)")) &&
+        assertTrue(
+          trimmed(closed).contains(
+            """def fromValue(v: _root_.scala.Int): _root_.scala.Option[Kind] = (v: @_root_.scala.annotation.switch) match {
+              |case 0 => _root_.scala.Some(Kind.fromOrdinal(0))
+              |case 5 => _root_.scala.Some(Kind.fromOrdinal(1))
+              |case _ => _root_.scala.None
+              |}""".stripMargin,
+          ),
+        )
+      },
+      test("a sparse enum with a single distinct number compares without a switch") {
+        val proto = enumFile("VALUE", "proto2").toBuilder
+        proto.getEnumTypeBuilder(0).getValueBuilder(0).setNumber(5)
+        val output = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto.build(), Array.empty))
+        assertTrue(output.contains(
+          "def fromValue(v: _root_.scala.Int): _root_.scala.Option[Kind] = if (v == 5) _root_.scala.Some(Kind.fromOrdinal(0)) else _root_.scala.None",
+        )) &&
+        assertTrue(!output.contains("@_root_.scala.annotation.switch"))
       },
       test("an open enum rejects a value named after its nested types") {
         assertTrue(List("Recognized", "Unrecognized").forall { name =>
@@ -904,7 +940,7 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(Try(generate(List(stringField(label = Label.LABEL_REQUIRED)), syntax = "proto2")).isFailure)
       },
       test("rejects an enum value that collides with a generated member") {
-        val names = List("values", "valueMap", "numbers", "valueOf", "fromOrdinal", "name", "toString", "wait")
+        val names = List("values", "numbers", "valueOf", "fromOrdinal", "name", "toString", "wait")
         assertTrue(names.forall { name =>
           Try(Generator.printFile(Descriptors.FileDescriptor.buildFrom(enumFile(name), Array.empty))).isFailure
         })
