@@ -157,10 +157,11 @@ private[codegen] object TestDescriptors {
     routing: Option[RoutingRule] = None,
     http: Option[String] = None,
     httpRule: Option[HttpRule] = None,
+    inputType: String = ".test.Request",
   ): MethodDescriptorProto = {
     val builder = MethodDescriptorProto.newBuilder
       .setName(name)
-      .setInputType(".test.Request")
+      .setInputType(inputType)
       .setOutputType(".test.Response")
       .setClientStreaming(clientStreaming)
       .setServerStreaming(serverStreaming)
@@ -224,6 +225,7 @@ private[codegen] object TestDescriptors {
       )
       .addMessageType(item)
       .addMessageType(request)
+      .addMessageType(DescriptorProto.newBuilder.setName("Empty"))
       .addMessageType(DescriptorProto.newBuilder.setName("Response"))
     if (withService) {
       serviceNames.foreach { serviceName =>
