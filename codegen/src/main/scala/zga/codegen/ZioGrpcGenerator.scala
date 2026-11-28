@@ -176,17 +176,17 @@ object ZioGrpcGenerator {
     serviceName: String,
     routingParameters: RoutingParameters,
   ) = {
-    val call = method match {
-      case m if m.isClientStreaming && m.isServerStreaming => s"$ClientCalls.bidirectional"
-      case m if m.isClientStreaming => s"$ClientCalls.clientStreaming"
-      case m if m.isServerStreaming => s"$ClientCalls.serverStreaming"
-      case _ => s"$ClientCalls.unary"
+    val (call, suspend) = method match {
+      case m if m.isClientStreaming && m.isServerStreaming => (s"$ClientCalls.bidirectional", s"$ZStream.suspend")
+      case m if m.isClientStreaming => (s"$ClientCalls.clientStreaming", s"$ZIO.suspendSucceed")
+      case m if m.isServerStreaming => (s"$ClientCalls.serverStreaming", s"$ZStream.suspend")
+      case _ => (s"$ClientCalls.unary", s"$ZIO.suspendSucceed")
     }
     val headers = s"auth.metadata(channel.channel.authority, ${Utils.escapeScalaString(serviceName)})"
     val requestCallArg = if (omitsRequest(method)) method.getInputType.scalaPath else "request"
     val routing =
       if (routingParameters.get(method).isEmpty) "_root_.scala.Nil" else s"$clientName.Grpc.${routingConstantName(method)}"
-    s"""${signature(method)} = {
+    s"""${signature(method)} = $suspend {
       |  val opts = deadline.fold(options)(d => options.withDeadline(d))
       |  $call(channel.channel, $clientName.Grpc.${methodConstant(method)}, opts, $headers, $routing, $requestCallArg)
       |}""".stripMargin
