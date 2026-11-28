@@ -82,22 +82,28 @@ object Routing {
     if (parameters.isEmpty) {
       headers.map(_ -> requests)
     } else {
-      for {
-        // a scope of its own, so that `requests` release when it ends rather than when the call ends
-        scope <- ZIO.scopeWith(_.fork)
-        pull <- scope.extend[R](requests.toPull)
-        first <- deadline match {
-          case None => firstChunk(pull)
-          case Some(d) => firstChunk(pull).raceFirst(deadlineExceeded(d))
+      ZIO.suspendSucceed {
+        if (deadline.exists(_.isExpired)) {
+          ZIO.fail(FirstRequestDeadlineExceeded)
+        } else {
+          for {
+            // a scope of its own, so that `requests` release when it ends rather than when the call ends
+            scope <- ZIO.scopeWith(_.fork)
+            pull <- scope.extend[R](requests.toPull)
+            first <- deadline match {
+              case None => firstChunk(pull)
+              case Some(d) => firstChunk(pull).raceFirst(deadlineExceeded(d))
+            }
+            metadata <- headers
+            _ <- first.flatMap(_.headOption).fold(ZIO.unit)(setRequestParams(metadata, _, parameters))
+          } yield {
+            val stream = first match {
+              case None => ZStream.empty
+              case Some(chunk) => ZStream.fromChunk(chunk) ++ ZStream.repeatZIOChunkOption(pull)
+            }
+            metadata -> stream.ensuringWith(scope.close(_))
+          }
         }
-        metadata <- headers
-        _ <- first.flatMap(_.headOption).fold(ZIO.unit)(setRequestParams(metadata, _, parameters))
-      } yield {
-        val stream = first match {
-          case None => ZStream.empty
-          case Some(chunk) => ZStream.fromChunk(chunk) ++ ZStream.repeatZIOChunkOption(pull)
-        }
-        metadata -> stream.ensuringWith(scope.close(_))
       }
     }
   }

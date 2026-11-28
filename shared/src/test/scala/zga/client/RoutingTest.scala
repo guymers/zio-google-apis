@@ -288,6 +288,23 @@ object RoutingTest extends ZIOSpecDefault {
           assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED))
         }
       },
+      test("fails without pulling requests or fetching headers when the deadline has already expired") {
+        for {
+          pulled <- Ref.make(false)
+          fetched <- Ref.make(false)
+          headers <- SafeMetadata.make
+          requests = ZStream(Request("first")).tap(_ => pulled.set(true))
+          fetch = fetched.set(true).as(headers)
+          deadline = Some(Deadline.after(-1, TimeUnit.MILLISECONDS))
+          result <- ZIO.scoped(Routing.setFirstRequestParams(fetch, requests, nameParameter, deadline)).either
+          wasPulled <- pulled.get
+          wasFetched <- fetched.get
+        } yield {
+          assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
+          assertTrue(!wasPulled) &&
+          assertTrue(!wasFetched)
+        }
+      },
       test("sets the header when the first request arrives before the deadline") {
         for {
           headers <- SafeMetadata.make
