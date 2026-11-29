@@ -512,6 +512,24 @@ object MessageCodecTest extends ZIOSpecDefault {
         }
         assertTrue(MessageCodec[Duration].parseFrom(bytes) == Duration.ofSeconds(42L, 7L))
       },
+      test("skips unknown fields across split read tag ranges") {
+        val bytes = encode { out =>
+          out.writeInt64(1, 99L) // tag 8: below read0's smallest known tag (9)
+          out.writeDouble(1, 1.5d) // in read0
+          out.writeString(150, "unknown") // between read0 and choice.name in read1
+          out.writeDouble(128, 2.5d) // in read1
+          out.writeInt64(129, 7L) // in read1
+          out.writeString(200, "name") // declared first, sorted into read1
+          out.writeInt64(500, 123L) // above read1's largest tag
+          out.writeInt64(300_000_000, 456L) // negative signed 32-bit tag
+        }
+        assertTrue(
+          MessageCodec[Large].parseFrom(bytes) == Large(
+            part1 = Large.Part1(choice = Some(Large.Choice.Name("name")), d1 = 1.5d),
+            part5 = Large.Part5(d128 = 2.5d, count = 7L),
+          ),
+        )
+      },
       test("skips a known field with an unexpected wire type, as protobuf-java does") {
         val bytes = encode { out =>
           out.writeString(1, "not a varint")
