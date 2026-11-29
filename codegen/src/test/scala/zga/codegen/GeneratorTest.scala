@@ -560,7 +560,7 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(output.contains("sealed trait Kind derives _root_.scala.CanEqual {")) &&
         assertTrue(output.contains("enum Recognized extends _root_.test.Kind {")) &&
         assertTrue(output.contains("case VALUE\n")) &&
-        assertTrue(output.contains("def value: _root_.scala.Int = ordinal")) &&
+        assertTrue(output.contains("def value: _root_.scala.Int = this.ordinal")) &&
         assertTrue(output.contains("def name: _root_.scala.Predef.String = toString")) &&
         assertTrue(output.contains("export Recognized.*")) &&
         assertTrue(output.contains("case class Unrecognized private[Kind] (value: _root_.scala.Int) extends _root_.test.Kind")) &&
@@ -570,7 +570,7 @@ object GeneratorTest extends ZIOSpecDefault {
         val output = Generator.printFile(Descriptors.FileDescriptor.buildFrom(enumFile("VALUE", "proto2"), Array.empty))
         assertTrue(output.contains("enum Kind derives _root_.scala.CanEqual {")) &&
         assertTrue(output.contains("case VALUE\n")) &&
-        assertTrue(output.contains("def value: _root_.scala.Int = ordinal")) &&
+        assertTrue(output.contains("def value: _root_.scala.Int = this.ordinal")) &&
         assertTrue(output.contains("def name: _root_.scala.Predef.String = toString")) &&
         assertTrue(!output.contains("Unrecognized")) &&
         assertTrue(output.contains("def fromValue(v: _root_.scala.Int): _root_.scala.Option[Kind] = valueMap.get(v)"))
@@ -581,9 +581,9 @@ object GeneratorTest extends ZIOSpecDefault {
         val open = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto.build(), Array.empty))
         proto.setSyntax("proto2")
         val closed = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto.build(), Array.empty))
-        assertTrue(open.contains("def value: _root_.scala.Int = numbers(ordinal)")) &&
+        assertTrue(open.contains("def value: _root_.scala.Int = numbers(this.ordinal)")) &&
         assertTrue(open.contains("private val numbers = _root_.scala.Array[_root_.scala.Int](0, 5)")) &&
-        assertTrue(closed.contains("def value: _root_.scala.Int = Kind.numbers(ordinal)")) &&
+        assertTrue(closed.contains("def value: _root_.scala.Int = Kind.numbers(this.ordinal)")) &&
         assertTrue(closed.contains("private val numbers = _root_.scala.Array[_root_.scala.Int](0, 5)"))
       },
       test("an open enum rejects a value named after its nested types") {
@@ -718,6 +718,15 @@ object GeneratorTest extends ZIOSpecDefault {
           .addMessageType(message)
           .build()
         assertTrue(Try(Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto, Array.empty))).isFailure)
+      },
+      test("rejects a oneof that converts to a member of the case class") {
+        val error = Try(generateOneof(List(oneofField("error", 1, 0)), List("to_string"))).failed.toOption
+        assertTrue(error.exists(_.getMessage.contains("collides with a member of the generated case class")))
+      },
+      test("accepts a oneof member whose name matches a member of the case class") {
+        val output = generateOneof(List(oneofField("copy", 1, 0), oneofField("to_string", 2, 0)), List("choice"))
+        assertTrue(output.contains("case class Copy(value: _root_.scala.Predef.String) extends _root_.test.Message.Choice {")) &&
+        assertTrue(output.contains("case class ToString(value: _root_.scala.Predef.String) extends _root_.test.Message.Choice {"))
       },
       test("keeps the proto name of a oneof whose Pascal cased name is not an identifier") {
         val output = generateOneof(List(oneofField("error", 1, 0)), List("_1result"))

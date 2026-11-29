@@ -131,9 +131,11 @@ object Generator {
    */
   private def printEnumNumbers(e: Descriptors.EnumDescriptor, numbersRef: String) = {
     val numbers = e.getValues.asScala.map(_.getNumber)
-    if (numbers.zipWithIndex.forall(_ == _)) ("def value: _root_.scala.Int = ordinal", "")
-    else (
-      s"def value: _root_.scala.Int = $numbersRef(ordinal)",
+    // qualify `this.ordinal` to ensure an open enum value named `ordinal` does not shadow it
+    if (numbers.zipWithIndex.forall(_ == _)) {
+      ("def value: _root_.scala.Int = this.ordinal", "")
+    } else (
+      s"def value: _root_.scala.Int = $numbersRef(this.ordinal)",
       s"\n  private val numbers = _root_.scala.Array[_root_.scala.Int](${numbers.mkString(", ")})",
     )
   }
@@ -453,7 +455,8 @@ object Generator {
    * both become `fooBar`.
    */
   private def validateFieldNames(m: Descriptors.Descriptor): Unit = {
-    val fields = m.fields
+    // oneof member fields become nested case classes (validated in `validateOneofs`), not case class parameters
+    val fields = m.fields.filter(_.getRealContainingOneof == null)
 
     fields.groupBy(_.scalaName).collectFirst {
       case (name, duplicates) if duplicates.length > 1 =>
@@ -471,7 +474,7 @@ object Generator {
       )
     }
 
-    validateOneofs(m)
+    validateOneofs(m, fields.map(_.scalaName).toSet)
   }
 
   /**
@@ -479,14 +482,18 @@ object Generator {
    * against the other parameters and nested types of the message, and each
    * member field's case name against the other cases of the same oneof.
    */
-  private def validateOneofs(m: Descriptors.Descriptor): Unit = {
+  private def validateOneofs(m: Descriptors.Descriptor, fieldNames: Set[String]): Unit = {
     val oneofs = realOneofs(m)
-    val fieldNames = m.fields.filter(_.getRealContainingOneof == null).map(_.scalaName).toSet
 
     oneofs.foreach { oneof =>
       if (fieldNames.contains(oneof.scalaName)) {
         throw IllegalArgumentException(
           s"${m.getFullName} has a oneof '${oneof.getName}' that maps to the Scala name '${oneof.scalaName}', which collides with a field",
+        )
+      }
+      if (ReservedFieldNames.contains(oneof.scalaName)) {
+        throw IllegalArgumentException(
+          s"${m.getFullName} has a oneof '${oneof.getName}' that maps to the Scala name '${oneof.scalaName}', which collides with a member of the generated case class",
         )
       }
     }

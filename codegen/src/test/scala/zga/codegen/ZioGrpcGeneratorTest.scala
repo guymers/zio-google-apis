@@ -63,6 +63,31 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         val output = ZioGrpcGenerator.printServiceFile(options, serviceDescriptor(method("GetThing")))
         assertTrue(output.contains("""auth.metadata(channel.channel.authority, "test.TestService")"""))
       },
+      test("omits the request parameter for unary and server-streaming methods with an empty input") {
+        val file = serviceDescriptor(
+          method("GetEmpty", inputType = ".test.Empty"),
+          method("StreamEmpty", serverStreaming = true, inputType = ".test.Empty"),
+        )
+        val output = ZioGrpcGenerator.printServiceFile(options, file)
+        assertTrue(!output.contains("request:")) &&
+        assertTrue(
+          output.contains("ClientCalls.unary(channel.channel, TestClient.Grpc.METHOD_GET_EMPTY, opts, auth.metadata(channel.channel.authority, \"test.TestService\"), _root_.scala.Nil, _root_.test.Empty)"),
+        ) &&
+        assertTrue(output.contains("ClientCalls.serverStreaming(channel.channel, TestClient.Grpc.METHOD_STREAM_EMPTY, opts, auth.metadata(channel.channel.authority, \"test.TestService\"), _root_.scala.Nil, _root_.test.Empty)"))
+      },
+      test("keeps the request stream parameter for client-streaming and bidirectional methods with an empty input") {
+        val file = serviceDescriptor(
+          method("PutEmpty", clientStreaming = true, inputType = ".test.Empty"),
+          method("SyncEmpty", clientStreaming = true, serverStreaming = true, inputType = ".test.Empty"),
+        )
+        val output = ZioGrpcGenerator.printServiceFile(options, file)
+        assertTrue(output.contains("def putEmpty[R](\n  request: _root_.zio.stream.ZStream[R, _root_.io.grpc.Status, _root_.test.Empty.type],")) &&
+        assertTrue(output.contains("def syncEmpty[R](\n  request: _root_.zio.stream.ZStream[R, _root_.io.grpc.Status, _root_.test.Empty.type],")) &&
+        assertTrue(
+          output.contains("ClientCalls.clientStreaming(channel.channel, TestClient.Grpc.METHOD_PUT_EMPTY, opts, auth.metadata(channel.channel.authority, \"test.TestService\"), _root_.scala.Nil, request)"),
+        ) &&
+        assertTrue(output.contains("ClientCalls.bidirectional(channel.channel, TestClient.Grpc.METHOD_SYNC_EMPTY, opts, auth.metadata(channel.channel.authority, \"test.TestService\"), _root_.scala.Nil, request)"))
+      },
     ),
     suite("name collisions")(
       test("rejects services that map to the same client name") {
