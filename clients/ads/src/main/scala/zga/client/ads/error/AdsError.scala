@@ -54,7 +54,7 @@ object AdsError {
   case class Unparseable(override val error: zga.error.Error, t: Throwable) extends AdsError(
       error,
       s"Failed to parse Google Ads failure: ${Option(t.getMessage).getOrElse("unknown")}",
-      error.cause,
+      error.cause.orElse(Some(t)),
     )
 
   private def showGoogleAdsFailure(failure: GoogleAdsFailure) = {

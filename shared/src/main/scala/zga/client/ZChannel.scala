@@ -68,10 +68,12 @@ object ZChannel {
     _ <- ZIO.attempt {
       channel.shutdown()
     }
-    terminated <- ZIO.attemptBlocking {
+    terminated <- ZIO.attemptBlockingInterrupt {
       channel.awaitTermination(await.toNanos, TimeUnit.NANOSECONDS)
     }.catchSome {
       case _: InterruptedException => ZIO.succeed(channel.isTerminated)
+    }.onInterrupt {
+      ZIO.attempt(channel.shutdownNow()).when(!channel.isTerminated).ignore
     }
     _ <- ZIO.attempt {
       channel.shutdownNow()
