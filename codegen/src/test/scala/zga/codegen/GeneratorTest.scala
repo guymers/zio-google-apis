@@ -409,10 +409,14 @@ object GeneratorTest extends ZIOSpecDefault {
         ) &&
         assertTrue(
           trimmed(output).contains(
-            "if (value.numbers.nonEmpty) {\nsize += 1 + sizes.delimited(_root_.zga.common.MessageCodec.dataSize(value.numbers)(v => _root_.com.google.protobuf.CodedOutputStream.computeSInt32SizeNoTag(v)))\n}",
+            "val _numbers = value.numbers\nif (_numbers.nonEmpty) {\nsize += 1 + sizes.delimited(_root_.zga.common.MessageCodec.dataSizeInt(_numbers)(v => _root_.com.google.protobuf.CodedOutputStream.computeSInt32SizeNoTag(v)))\n}",
           ),
         ) &&
-        assertTrue(trimmed(output).contains("\nif (value.numbers.nonEmpty) {\noutput.writeTag(1, 2)\n")) &&
+        assertTrue(
+          trimmed(output).contains(
+            "\nval _numbers = value.numbers\nif (_numbers.nonEmpty) {\noutput.writeTag(1, 2)\nsizes.writeLength(output)\n_root_.zga.common.MessageCodec.writeEachInt(_numbers)(v => output.writeSInt32NoTag(v))\n}",
+          ),
+        ) &&
         assertTrue(output.contains("var _names: _root_.zio.ChunkBuilder[_root_.scala.Predef.String] = null")) &&
         assertTrue(
           output.contains(
@@ -424,7 +428,9 @@ object GeneratorTest extends ZIOSpecDefault {
           "numbers = if (_numbers == null) value.numbers else if (value.numbers.isEmpty) _numbers.result() else value.numbers ++ _numbers.result()",
         )) &&
         assertTrue(!output.contains("reader.packed(_names")) &&
-        assertTrue(trimmed(output).contains("\nvalue.names.foreach { v =>\noutput.writeTag(2, 2)\n"))
+        assertTrue(
+          trimmed(output).contains("\nval _names = value.names\nif (_names.nonEmpty) {\n_root_.zga.common.MessageCodec.writeEach(_names) { v =>\noutput.writeTag(2, 2)\n"),
+        )
       },
       test("proto2 packs repeated scalars only when asked to") {
         val packed = FieldOptions.newBuilder.setPacked(true).build()
@@ -435,8 +441,12 @@ object GeneratorTest extends ZIOSpecDefault {
           ),
           syntax = "proto2",
         )
-        assertTrue(trimmed(output).contains("\nvalue.unpacked.foreach { v =>\noutput.writeTag(1, 0)\n")) &&
-        assertTrue(trimmed(output).contains("\nif (value.packed.nonEmpty) {\noutput.writeTag(2, 2)\n"))
+        assertTrue(
+          trimmed(output).contains(
+            "\nval _unpacked = value.unpacked\nif (_unpacked.nonEmpty) {\n_root_.zga.common.MessageCodec.writeEachInt(_unpacked) { v =>\noutput.writeTag(1, 0)\n",
+          ),
+        ) &&
+        assertTrue(trimmed(output).contains("\nval _packed = value.packed\nif (_packed.nonEmpty) {\noutput.writeTag(2, 2)\n"))
       },
       test("size repeated fixed width values by their count") {
         val output = generate(
@@ -444,15 +454,24 @@ object GeneratorTest extends ZIOSpecDefault {
             field("ratios", 1, FieldDescriptorProto.Type.TYPE_DOUBLE, FieldDescriptorProto.Label.LABEL_REPEATED),
             field("flags", 2, FieldDescriptorProto.Type.TYPE_BOOL, FieldDescriptorProto.Label.LABEL_REPEATED),
             field("ids", 3, FieldDescriptorProto.Type.TYPE_SFIXED32, FieldDescriptorProto.Label.LABEL_REPEATED),
+            field("weights", 4, FieldDescriptorProto.Type.TYPE_FLOAT, FieldDescriptorProto.Label.LABEL_REPEATED),
+            field("counts", 5, FieldDescriptorProto.Type.TYPE_INT64, FieldDescriptorProto.Label.LABEL_REPEATED),
           ),
           syntax = "proto2",
         )
-        assertTrue(output.contains("size += value.ratios.length * 1 + value.ratios.length * 8")) &&
-        assertTrue(output.contains("size += value.flags.length * 1 + value.flags.length * 1")) &&
-        assertTrue(output.contains("size += value.ids.length * 1 + value.ids.length * 4")) &&
+        assertTrue(output.contains("size += _ratios.length * 1 + _ratios.length * 8")) &&
+        assertTrue(output.contains("size += _flags.length * 1 + _flags.length * 1")) &&
+        assertTrue(output.contains("size += _ids.length * 1 + _ids.length * 4")) &&
+        assertTrue(output.contains("size += _weights.length * 1 + _weights.length * 4")) &&
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.dataSizeLong(_counts)")) &&
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.writeEachDouble(_ratios)")) &&
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.writeEachBoolean(_flags)")) &&
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.writeEachInt(_ids)")) &&
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.writeEachFloat(_weights)")) &&
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.writeEachLong(_counts)")) &&
         assertTrue(output.contains("var _ratios: _root_.zio.ChunkBuilder.Double = null")) &&
         assertTrue(output.contains("var _flags: _root_.zio.ChunkBuilder.Boolean = null")) &&
-        assertTrue(!output.contains("MessageCodec.dataSize"))
+        assertTrue(!output.contains("MessageCodec.dataSize("))
       },
       test("a map field reads and writes entry messages") {
         val entry = DescriptorProto.newBuilder
@@ -477,7 +496,12 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(
           output.contains("""case 10 => if (_labels == null) _labels = _root_.scala.collection.immutable.Map.newBuilder[_root_.scala.Predef.String, _root_.scala.Long]; reader.mapEntry(10, 16, "", 0L)(input.readStringRequireUtf8(), _ => input.readSInt64())((k, v) => _labels += k -> v)"""),
         ) &&
-        assertTrue(output.contains("_root_.zga.common.MessageCodec.mapSize(value.labels, sizes)((k, v) => 1 +")) &&
+        assertTrue(
+          trimmed(output).contains(
+            "val _labels = value.labels\nif (_labels.nonEmpty) {\nsize += _labels.size * 1 + _root_.zga.common.MessageCodec.mapSize(_labels, sizes)((k, v) => 1 +",
+          ),
+        ) &&
+        assertTrue(trimmed(output).contains("val _labels = value.labels\nif (_labels.nonEmpty) {\n_labels.foreachEntry { (k, v) =>")) &&
         assertTrue(output.contains("sizes.writeLength(output)")) &&
         // entries read are appended to those of the value being merged into
         assertTrue(
