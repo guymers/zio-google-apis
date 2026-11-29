@@ -785,11 +785,56 @@ object GeneratorTest extends ZIOSpecDefault {
           output.contains("private def writeTo1(output: _root_.com.google.protobuf.CodedOutputStream, value: _root_.test.Message, @_root_.scala.annotation.unused sizes: _root_.zga.common.Sizes)"),
         ) &&
         assertTrue(output.contains("= new _MessageFields(reader, value).read()")) &&
-        assertTrue(output.contains("reader.fields(tag => read0(tag) || read1(tag) || ")) &&
+        assertTrue(output.contains("reader.fields(tag => if (tag <= 1018) read0(tag) else if (tag <= 2034) read1(tag) else read2(tag))")) &&
         assertTrue(output.contains("private final class _MessageFields(reader: _root_.zga.common.ProtoReader, value: _root_.test.Message) {")) &&
         assertTrue(
-          trimmed(output).contains("def read0(tag: _root_.scala.Int): _root_.scala.Boolean = tag match {\ncase 10 =>\n_touch_Part1(); _field1 = input.readStringRequireUtf8()\ntrue\n"),
+          trimmed(output).contains(
+            "private def read0(tag: _root_.scala.Int): _root_.scala.Boolean = tag match {\ncase 10 =>\n_touch_Part1(); _field1 = input.readStringRequireUtf8()\ntrue\n",
+          ),
         )
+      },
+      test("sorts split read cases by tag and dispatches by tag range") {
+        // fields declared in descending number order should still be sorted by tag across read0/read1/read2
+        val fields = (300 to 1 by -1).map(index => stringField(name = s"field$index", number = index)).toList
+        val output = generateCodecFiles(fields)("test/MessageMessageCodec.scala")
+        val read0 = output.substring(output.indexOf("private def read0("), output.indexOf("private def read1("))
+        val read1 = output.substring(output.indexOf("private def read1("), output.indexOf("private def read2("))
+        val read2 = output.substring(output.indexOf("private def read2("), output.indexOf("def read():"))
+        assertTrue(output.contains("reader.fields(tag => if (tag <= 1018) read0(tag) else if (tag <= 2034) read1(tag) else read2(tag))")) &&
+        assertTrue(read0.contains("case 10 =>"), read0.contains("case 1018 =>"), !read0.contains("case 1026 =>")) &&
+        assertTrue(read1.contains("case 1026 =>"), read1.contains("case 2034 =>"), !read1.contains("case 2042 =>")) &&
+        assertTrue(read2.contains("case 2042 =>"), read2.contains("case 2402 =>"))
+      },
+      test("routes both tags of a repeated field across a split read boundary") {
+        // A repeated packable field is read from either encoding: tag 1016 (unpacked, wire type 0)
+        // and tag 1018 (packed, wire type 2), the only two cases that share field number 127.
+        // Each grouped case is estimated at 55 bytes, so 126 doubles use 6930 of read0's 7000:
+        // the unpacked case fits (6985), while the 105 byte packed case overflows into read1,
+        // putting the two cases of field 127 on either side of the dispatch boundary.
+        val fields = (1 to 126).map(index => field(s"d$index", index, FieldDescriptorProto.Type.TYPE_DOUBLE)).toList :+
+          field("values", 127, FieldDescriptorProto.Type.TYPE_INT64, FieldDescriptorProto.Label.LABEL_REPEATED)
+        val output = generateCodecFiles(fields)("test/MessageMessageCodec.scala")
+        val read0 = output.substring(output.indexOf("private def read0("), output.indexOf("private def read1("))
+        val read1 = output.substring(output.indexOf("private def read1("), output.indexOf("def read():"))
+        assertTrue(output.contains("reader.fields(tag => if (tag <= 1016) read0(tag) else read1(tag))")) &&
+        assertTrue(read0.contains("case 1016 =>"), !read0.contains("case 1018 =>")) &&
+        assertTrue(read1.contains("case 1018 =>")) &&
+        assertTrue(read0.contains("_values"), read1.contains("_values"))
+      },
+      test("dispatches four or more split read methods as a balanced tree") {
+        val fields = (1 to 400).map(index => stringField(name = s"field$index", number = index)).toList
+        val output = generateCodecFiles(fields)("test/MessageMessageCodec.scala")
+        assertTrue(
+          output.contains(
+            "reader.fields(tag => if (tag <= 2034) { if (tag <= 1018) read0(tag) else read1(tag) } else if (tag <= 3050) read2(tag) else read3(tag))",
+          ),
+        )
+      },
+      test("calls a single split read method directly without a range check") {
+        val fields = (1 to 65).map(index => stringField(name = s"field$index", number = index)).toList
+        val output = generate(fields)
+        assertTrue(output.contains("reader.fields(tag => read0(tag))")) &&
+        assertTrue(!output.contains("read1(tag)"))
       },
       test("a message with fewer fields keeps each of the codec's methods whole") {
         val fields = (1 to 20).map(index => stringField(name = s"field$index", number = index)).toList
