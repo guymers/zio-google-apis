@@ -1,17 +1,14 @@
 package zga.client
 
 import io.grpc.Metadata
-import zio.Semaphore
 import zio.Trace
 import zio.ZIO
 
 /**
  * Thread-safe access to a mutable [[io.grpc.Metadata]].
  */
-final class SafeMetadata private (
-  private val semaphore: Semaphore,
-  private[client] val metadata: Metadata,
-) {
+final class SafeMetadata private (private[client] val metadata: Metadata) {
+
   def get[T](key: Metadata.Key[T])(using Trace): ZIO[Any, Nothing, Option[T]] = wrap { m =>
     Option(m.get(key))
   }
@@ -37,13 +34,13 @@ final class SafeMetadata private (
     m.remove(key, value)
   }
 
-  private[client] def copy(using Trace) = wrap { m =>
+  private[client] def copy(using Trace): ZIO[Any, Nothing, Metadata] = wrap { m =>
     val copy = new Metadata
     copy.merge(m)
     copy
   }
 
-  private def wrap[A](f: Metadata => A)(using Trace) = semaphore.withPermit(ZIO.succeed(f(metadata)))
+  private def wrap[A](f: Metadata => A)(using Trace): ZIO[Any, Nothing, A] = ZIO.succeed(metadata.synchronized(f(metadata)))
 }
 
 object SafeMetadata {
@@ -55,7 +52,7 @@ object SafeMetadata {
    *
    * The provided metadata should not be used after calling this method.
    */
-  def fromMetadata(metadata: => Metadata)(using Trace): ZIO[Any, Nothing, SafeMetadata] = {
-    Semaphore.make(1).map(sem => new SafeMetadata(sem, metadata))
+  def fromMetadata(metadata: => Metadata)(using Trace): ZIO[Any, Nothing, SafeMetadata] = ZIO.succeed {
+    new SafeMetadata(metadata)
   }
 }
