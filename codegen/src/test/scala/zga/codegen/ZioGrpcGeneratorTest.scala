@@ -88,6 +88,25 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         ) &&
         assertTrue(output.contains("ClientCalls.bidirectional(channel.channel, TestClient.Grpc.METHOD_SYNC_EMPTY, opts, auth.metadata(channel.channel.authority, \"test.TestService\"), _root_.scala.Nil, request)"))
       },
+      test("suspends deadline evaluation until the call runs") {
+        val file = serviceDescriptor(
+          method("GetThing"),
+          method("PutThings", clientStreaming = true),
+          method("StreamThings", serverStreaming = true),
+          method("SyncThings", clientStreaming = true, serverStreaming = true),
+        )
+        val output = ZioGrpcGenerator.printServiceFile(options, file)
+        assertTrue(
+          output.contains("): _root_.zio.ZIO[_root_.scala.Any, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.ZIO.suspendSucceed {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"),
+        ) &&
+        assertTrue(
+          output.contains("): _root_.zio.ZIO[R, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.ZIO.suspendSucceed {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"),
+        ) &&
+        assertTrue(
+          output.contains("): _root_.zio.stream.ZStream[_root_.scala.Any, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.stream.ZStream.suspend {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"),
+        ) &&
+        assertTrue(output.contains("): _root_.zio.stream.ZStream[R, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.stream.ZStream.suspend {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"))
+      },
     ),
     suite("name collisions")(
       test("rejects services that map to the same client name") {
