@@ -3,6 +3,7 @@ package zga.client
 import io.grpc.CallOptions
 import io.grpc.ClientCall
 import io.grpc.Deadline
+import io.grpc.ForwardingClientCall
 import io.grpc.ManagedChannel
 import io.grpc.Metadata
 import io.grpc.MethodDescriptor
@@ -10,6 +11,7 @@ import io.grpc.Status
 import zga.error.Error
 import zio.Chunk
 import zio.Exit
+import zio.Fiber
 import zio.Promise
 import zio.ZIO
 import zio.durationInt
@@ -21,7 +23,9 @@ import zio.test.assertTrue
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 object ClientCallsTest extends ZIOSpecDefault {
   import zga.client.FakeClientCall.RespondOn
@@ -100,6 +104,45 @@ object ClientCallsTest extends ZIOSpecDefault {
           assertTrue(call.halfCloseCalls == 0)
         }
       } ::
+      test("returns an early server error on start without sending the request") {
+        val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(call.sent.isEmpty) &&
+          assertTrue(call.halfCloseCalls == 0)
+        }
+      } ::
+      test("fails with the send error when sending fails before the call closes") {
+        val inner = new FakeClientCall[String, String](List("response"))
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def sendMessage(message: String) = throw Status.ABORTED.withDescription("send failed").asRuntimeException()
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+        } yield {
+          assertErrorIs[Error.Aborted](exit) &&
+          assertTrue(inner.cancelled == List("ZIO Failure"))
+        }
+      } ::
+      test("prefers the listener result when sending fails after the call has closed") {
+        val inner = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.FirstSend)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def sendMessage(message: String) = {
+            super.sendMessage(message)
+            throw Status.ABORTED.withDescription("send failed").asRuntimeException()
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit)
+        }
+      } ::
       test("sets the routing header from the request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
@@ -107,6 +150,35 @@ object ClientCallsTest extends ZIOSpecDefault {
           _ <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, "request")
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=request"))
+        }
+      } ::
+      test("waits for the call to close when interrupted in an uninterruptible region") {
+        val call = new ManualClientCall[String, String]
+        for {
+          headers <- SafeMetadata.make
+          received <- Promise.make[Nothing, String]
+          fiber <- ClientCalls
+            .unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .flatMap(received.succeed)
+            .uninterruptible
+            .fork
+          _ <- ZIO.fromCompletionStage(call.halfClosed)
+          _ <- fiber.status.repeatUntil(_.isSuspended)
+          interrupter <- fiber.interrupt.fork
+          _ <- interrupter.status.repeatUntil(s => s.isSuspended || s == Fiber.Status.Done)
+          cancelledWhileWaiting = call.cancelled.get()
+          _ <- ZIO.succeed {
+            call.listener.onHeaders(new Metadata)
+            call.listener.onMessage("response")
+            call.listener.onClose(Status.OK, new Metadata)
+          }
+          exit <- interrupter.join
+          response <- received.poll.someOrFailException.flatten
+        } yield {
+          assertTrue(cancelledWhileWaiting.isEmpty) &&
+          assertTrue(response == "response") &&
+          assertTrue(call.cancelled.get() == List("ZIO Success")) &&
+          assertTrue(exit.isInterrupted)
         }
       } :: Nil
     },
@@ -294,6 +366,54 @@ object ClientCallsTest extends ZIOSpecDefault {
           assertTrue(call.cancelled == List("ZIO Failure"))
         }
       } ::
+      test("returns an early server error on start without sending the request") {
+        val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(call.sent.isEmpty) &&
+          assertTrue(call.halfCloseCalls == 0)
+        }
+      } ::
+      test("fails with the send error when sending fails before the call closes") {
+        val inner = new FakeClientCall[String, String](List("response"))
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def sendMessage(message: String) = throw Status.ABORTED.withDescription("send failed").asRuntimeException()
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.Aborted](exit) &&
+          assertTrue(inner.cancelled == List("ZIO Failure"))
+        }
+      } ::
+      test("prefers the listener result when sending fails after the call has closed") {
+        val inner = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.FirstSend)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def sendMessage(message: String) = {
+            super.sendMessage(message)
+            throw Status.ABORTED.withDescription("send failed").asRuntimeException()
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit)
+        }
+      } ::
       test("sets the routing header from the request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
@@ -301,6 +421,35 @@ object ClientCallsTest extends ZIOSpecDefault {
           _ <- ClientCalls.serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, "request").runDrain
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=request"))
+        }
+      } ::
+      test("waits for the call to close when interrupted in an uninterruptible region") {
+        val call = new ManualClientCall[String, String]
+        for {
+          headers <- SafeMetadata.make
+          received <- Promise.make[Nothing, Chunk[String]]
+          fiber <- ClientCalls
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .runCollect
+            .flatMap(received.succeed)
+            .uninterruptible
+            .fork
+          _ <- ZIO.fromCompletionStage(call.halfClosed)
+          _ <- fiber.status.repeatUntil(_.isSuspended)
+          interrupter <- fiber.interrupt.fork
+          _ <- interrupter.status.repeatUntil(s => s.isSuspended || s == Fiber.Status.Done)
+          cancelledWhileWaiting = call.cancelled.get()
+          _ <- ZIO.succeed {
+            call.listener.onMessage("response")
+            call.listener.onClose(Status.OK, new Metadata)
+          }
+          exit <- interrupter.join
+          responses <- received.poll.someOrFailException.flatten
+        } yield {
+          assertTrue(cancelledWhileWaiting.isEmpty) &&
+          assertTrue(responses == Chunk("response")) &&
+          assertTrue(call.cancelled.get() == List("ZIO Success")) &&
+          assertTrue(exit.isInterrupted)
         }
       } :: Nil
     },
@@ -440,5 +589,23 @@ object ClientCallsTest extends ZIOSpecDefault {
     override def isShutdown = false
     override def isTerminated = false
     override def awaitTermination(timeout: Long, unit: TimeUnit) = true
+  }
+
+  private final class ManualClientCall[Req, Res] extends ClientCall[Req, Res] {
+    private val listenerRef = new AtomicReference[ClientCall.Listener[Res]]()
+    val halfClosed = new CompletableFuture[Unit]()
+    val cancelled = new AtomicReference[List[String]](Nil)
+
+    def listener: ClientCall.Listener[Res] = listenerRef.get()
+
+    override def start(responseListener: ClientCall.Listener[Res], headers: Metadata) = listenerRef.set(responseListener)
+    override def request(numMessages: Int) = ()
+    override def cancel(message: String, cause: Throwable) = {
+      val _ = cancelled.updateAndGet(message :: _)
+    }
+    override def halfClose() = {
+      val _ = halfClosed.complete(())
+    }
+    override def sendMessage(message: Req) = ()
   }
 }

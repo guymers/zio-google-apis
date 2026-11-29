@@ -15,9 +15,11 @@ import zio.stream.ZStream
  * Starts gRPC calls on a [[ZChannel]], with backpressure on both the request
  * and the response side.
  *
- * A call can run in an uninterruptible region. Sending, and waiting for a
- * response, are interruptible regardless, so that a call stops once it fails or
- * has its result.
+ * A call can run in an uninterruptible region. For client-streaming and
+ * bidirectional calls, sending and waiting for a response are interruptible
+ * regardless, so that a call stops once it fails or has its result.
+ * Single-request calls (`unary` and `serverStreaming`) run on the caller's
+ * fiber and keep its interruptibility.
  *
  * Only pulling a request keeps the interruptibility of the call: in an
  * uninterruptible region a request being pulled is left to finish, and sending
@@ -64,7 +66,7 @@ object ClientCalls {
     metadata <- headers.handleStatus
     _ <- Routing.setRequestParams(metadata, req, routing)
     call <- newCall(channel, method, options)
-    response <- unaryResponseCall(call, metadata, Requests.One(req))
+    response <- singleRequestUnaryCall(call, metadata, req)
   } yield response)
 
   def serverStreaming[Req, Res](
@@ -81,7 +83,7 @@ object ClientCalls {
       call <- newCall(channel, method, options)
     } yield (metadata, call)
     ZStream.scoped[Any](start).flatMap { (metadata, call) =>
-      streamingResponseCall(call, metadata, Requests.One(req))
+      singleRequestStreamingCall(call, metadata, req)
     }
   }
 
@@ -95,7 +97,7 @@ object ClientCalls {
   )(using Trace): ZIO[R, Error, Res] = ZIO.scoped[R](for {
     (metadata, requests) <- Routing.setFirstRequestParams(headers, req, routing, Option(options.getDeadline)).handleStatus
     call <- newCall(channel, method, options)
-    response <- unaryResponseCall(call, metadata, Requests.Many(requests))
+    response <- streamingRequestUnaryCall(call, metadata, requests)
   } yield response)
 
   def bidirectional[R, Req, Res](
@@ -111,15 +113,26 @@ object ClientCalls {
       call <- newCall(channel, method, options)
     } yield (metadata, requests, call)
     ZStream.scoped[R](start).flatMap { (metadata, requests, call) =>
-      streamingResponseCall(call, metadata, Requests.Many(requests))
+      streamingRequestStreamingCall(call, metadata, requests)
     }
   }
 
-  private sealed abstract class Requests[-R, +Req]
-  private object Requests {
-    // sent without waiting for the call to be ready, as it is the only one
-    case class One[+Req](req: Req) extends Requests[Any, Req]
-    case class Many[-R, +Req](requests: ZStream[R, Status, Req]) extends Requests[R, Req]
+  // Starts a single-request call, requests responses, sends `req`, and half-closes
+  // on the caller's fiber without forking or allocating a `RequestSender`.
+  private def sendOneRequest[Req, Res](
+    call: ZClientCall[Req, Res],
+    listener: ClientCall.Listener[Res],
+    headers: SafeMetadata,
+    responses: Int,
+    req: Req,
+    isStopped: => Boolean,
+  )(using Trace): ZIO[Any, Status, Unit] = {
+    def whileOpen(effect: ZIO[Any, Status, Unit]) = ZIO.suspendSucceed(if (isStopped) ZIO.unit else effect)
+
+    call.start(listener, headers) *>
+      whileOpen(call.request(responses)) *>
+      whileOpen(call.sendMessage(req)) *>
+      whileOpen(call.halfClose())
   }
 
   // Starts the call, then sends the requests and half-closes it.
@@ -130,15 +143,12 @@ object ClientCalls {
     listener: ClientCall.Listener[Res],
     headers: SafeMetadata,
     responses: Int,
-    requests: Requests[R, Req],
+    requests: ZStream[R, Status, Req],
   )(using Trace): ZIO[R, Status, Unit] = RequestSender.make(call).flatMap { sender =>
     ZIO.interruptibleMask { restore =>
       call.start(sender.listener(listener), headers) *>
         call.request(responses) *>
-        (requests match {
-          case Requests.One(req) => sender.sendNow(req)
-          case Requests.Many(req) => sendAll(sender, restore, req)
-        }) *>
+        sendAll(sender, restore, requests) *>
         sender.halfClose
     }
   }
@@ -161,32 +171,55 @@ object ClientCalls {
     }
   }
 
-  private def unaryResponseCall[R, Req, Res](
+  private def singleRequestUnaryCall[Req, Res](
     call: ZClientCall[Req, Res],
     headers: SafeMetadata,
-    requests: Requests[R, Req],
-  )(using Trace): ZIO[R, Error, Res] = for {
-    listener <- UnaryClientCallListener.make[Res]
+    req: Req,
+  )(using Trace): ZIO[Any, Error, Res] = UnaryClientCallListener.make[Res].flatMap { listener =>
     // request 2 so that a server that sends more than one response is
     // able to deliver it, letting the listener reject the protocol error
-    send = sendRequests(call, listener, headers, 2, requests)
-    // interruptible even in an uninterruptible region
-    result = listener.result.map(_._2).interruptible
-    // the server can close the call before every request is sent, for
-    // example to reject it, so sending stops as soon as there is a result
-    response <- (send.handleStatus *> result).raceFirst(result)
-  } yield response
+    sendOneRequest(call, listener, headers, 2, req, listener.isDone).handleStatus.foldZIO(
+      err => if (listener.isDone) listener.result else ZIO.fail(err),
+      _ => listener.result,
+    )
+  }
 
-  private def streamingResponseCall[R, Req, Res](
+  private def streamingRequestUnaryCall[R, Req, Res](
     call: ZClientCall[Req, Res],
     headers: SafeMetadata,
-    requests: Requests[R, Req],
+    requests: ZStream[R, Status, Req],
+  )(using Trace): ZIO[R, Error, Res] = UnaryClientCallListener.make[Res].flatMap { listener =>
+    // request 2 so that a server that sends more than one response is
+    // able to deliver it, letting the listener reject the protocol error
+    val send = sendRequests(call, listener, headers, 2, requests)
+    // interruptible even in an uninterruptible region
+    val result = listener.result.interruptible
+    // the server can close the call before every request is sent, for
+    // example to reject it, so sending stops as soon as there is a result
+    (send.handleStatus *> result).raceFirst(result)
+  }
+
+  private def singleRequestStreamingCall[Req, Res](
+    call: ZClientCall[Req, Res],
+    headers: SafeMetadata,
+    req: Req,
+  )(using Trace): ZStream[Any, Error, Res] = ZStream.unwrap(StreamingClientCallListener.make[Res].map { listener =>
+    val send = sendOneRequest(call, listener, headers, 1, req, listener.isClosed).handleStatus.catchAll { err =>
+      if (listener.isClosed) ZIO.unit else ZIO.fail(err)
+    }
+    ZStream.fromZIO(send).drain ++ listener.stream.tap(_ => call.request(1).handleStatus)
+  })
+
+  private def streamingRequestStreamingCall[R, Req, Res](
+    call: ZClientCall[Req, Res],
+    headers: SafeMetadata,
+    requests: ZStream[R, Status, Req],
   )(using Trace): ZStream[R, Error, Res] = ZStream.unwrap(StreamingClientCallListener.make[Res].map { listener =>
     // the responses end when the server closes the call, even if requests are still being sent
     ZStream
       .fromZIO(sendRequests(call, listener, headers, 1, requests))
       .handleStatus
       .drain
-      .merge(listener.stream.tap(_ => call.request(1).handleStatus), ZStream.HaltStrategy.Right)
+      .merge(listener.streamInterruptible.tap(_ => call.request(1).handleStatus), ZStream.HaltStrategy.Right)
   })
 }

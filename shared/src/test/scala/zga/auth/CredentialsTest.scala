@@ -1,6 +1,7 @@
 package zga.auth
 
 import com.google.auth.Credentials as GoogleAuthCredentials
+import com.google.auth.RequestMetadataCallback
 import com.google.auth.Retryable
 import io.grpc.Metadata
 import io.grpc.Status
@@ -12,6 +13,7 @@ import zio.test.assertTrue
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 
@@ -74,6 +76,49 @@ object CredentialsTest extends ZIOSpecDefault {
       for {
         _ <- ZIO.unit
         credentials = new Credentials(googleCredentials(_ => Map("bad key" -> List("value"))))
+        result <- credentials.headers(uri).either
+      } yield {
+        assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
+      }
+    },
+    test("uses the async callback API without hopping threads when the callback completes inline") {
+      val callbackThread = new AtomicReference[Thread]()
+      val raw = Map("authorization" -> List("Bearer cached").asJava).asJava
+      val creds = new GoogleAuthCredentials {
+        override def getAuthenticationType = "test"
+        override def getRequestMetadata(uri: URI) = throw new AssertionError("blocking path should not be used")
+        override def getRequestMetadata(uri: URI, executor: Executor, callback: RequestMetadataCallback): Unit = {
+          callbackThread.set(Thread.currentThread())
+          callback.onSuccess(raw)
+        }
+        override def hasRequestMetadata = true
+        override def hasRequestMetadataOnly = true
+        override def refresh() = ()
+      }
+      val credentials = new Credentials(creds)
+      for {
+        // reset the fiber's op counter so the scheduler does not yield before `headers`
+        _ <- ZIO.yieldNow
+        callerThread <- ZIO.succeed(Thread.currentThread())
+        headers <- credentials.headers(uri)
+      } yield {
+        assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer cached")) &&
+        assertTrue(callbackThread.get() eq callerThread)
+      }
+    },
+    test("maps a synchronous exception from the async API to UNAUTHENTICATED") {
+      val creds = new GoogleAuthCredentials {
+        override def getAuthenticationType = "test"
+        override def getRequestMetadata(uri: URI) = throw new AssertionError("blocking path should not be used")
+        override def getRequestMetadata(uri: URI, executor: Executor, callback: RequestMetadataCallback): Unit = {
+          throw new RuntimeException("boom")
+        }
+        override def hasRequestMetadata = true
+        override def hasRequestMetadataOnly = true
+        override def refresh() = ()
+      }
+      val credentials = new Credentials(creds)
+      for {
         result <- credentials.headers(uri).either
       } yield {
         assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))

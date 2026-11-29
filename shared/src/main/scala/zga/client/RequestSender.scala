@@ -52,12 +52,6 @@ private[client] final class RequestSender[Req] private (
     ZIO.ifZIO(awaitReady)(whileOpen(call.sendMessage(message)) *> isClosed.negate, ZIO.succeed(false))
   }
 
-  /**
-   * Sends `message` without waiting for the call to be ready, for a call that
-   * sends exactly one message.
-   */
-  def sendNow(message: Req)(using Trace): ZIO[Any, Status, Unit] = whileOpen(call.sendMessage(message))
-
   def halfClose(using Trace): ZIO[Any, Status, Unit] = whileOpen(call.halfClose())
 
   private def signal(): Unit = {
