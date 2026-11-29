@@ -10,6 +10,7 @@ import zio.ZIO
 
 import java.net.URI
 import java.util.Base64
+import scala.util.control.NonFatal
 
 object Credentials {
 
@@ -27,23 +28,30 @@ object Credentials {
     new Credentials(cred)
   }
 
-  def serviceUri(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, URI] = for {
+  def parseServiceUri(authority: String, serviceName: String): Either[Status, URI] = {
     // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L165
-    uri <- ZIO.attempt {
-      new URI("https", authority, s"/$serviceName", null, null)
-    }.mapError { t =>
-      Status.UNAUTHENTICATED.withDescription("Unable to construct service URI for auth").withCause(t)
-    }
-    uriNoPort <- ZIO.attempt {
-      if (uri.getPort == 443) {
-        new URI(uri.getScheme, uri.getUserInfo, uri.getHost, -1, uri.getPath, uri.getQuery, uri.getFragment)
-      } else {
-        uri
+    val uri =
+      try Right(new URI("https", authority, s"/$serviceName", null, null))
+      catch {
+        case NonFatal(t) =>
+          Left(Status.UNAUTHENTICATED.withDescription("Unable to construct service URI for auth").withCause(t))
       }
-    }.mapError { t =>
-      Status.UNAUTHENTICATED.withDescription("Unable to construct service URI after removing port").withCause(t)
+    uri.flatMap { u =>
+      if (u.getPort == 443) {
+        try Right(new URI(u.getScheme, u.getUserInfo, u.getHost, -1, u.getPath, u.getQuery, u.getFragment))
+        catch {
+          case NonFatal(t) =>
+            Left(Status.UNAUTHENTICATED.withDescription("Unable to construct service URI after removing port").withCause(t))
+        }
+      } else {
+        Right(u)
+      }
     }
-  } yield uriNoPort
+  }
+
+  def serviceUri(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, URI] = {
+    ZIO.suspendSucceed(ZIO.fromEither(parseServiceUri(authority, serviceName)))
+  }
 }
 
 final class Credentials(credentials: GoogleAuthCredentials) {

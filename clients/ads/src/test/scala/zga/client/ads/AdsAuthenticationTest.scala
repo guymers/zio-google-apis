@@ -1,9 +1,11 @@
 package zga.client.ads
 
 import com.google.auth.Credentials as GoogleAuthCredentials
+import zga.auth.Credentials
 import zga.client.ads.auth.AdsAuthentication
 import zga.client.ads.auth.LinkedCustomerId
 import zga.client.ads.auth.LoginCustomerId
+import zio.ZIO
 import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 
@@ -20,7 +22,8 @@ object AdsAuthenticationTest extends ZIOSpecDefault {
         .withLoginCustomerId(login)
         .withLinkedCustomerId(linked)
       for {
-        metadata <- auth.metadata(AdsChannel.Host, "test.Service")
+        uri <- ZIO.fromEither(Credentials.parseServiceUri(AdsChannel.Host, "test.Service"))
+        metadata <- auth.metadata(uri)
         actualLogin <- metadata.get(AdsAuthentication.Headers.LoginCustomerId)
         actualLinked <- metadata.get(AdsAuthentication.Headers.LinkedCustomerId)
       } yield assertTrue(
