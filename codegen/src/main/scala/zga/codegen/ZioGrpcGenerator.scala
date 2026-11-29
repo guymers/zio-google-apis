@@ -78,7 +78,17 @@ object ZioGrpcGenerator {
     val methods = service.getMethods.asScala.toList
     validateMethodNames(service, methods)
 
-    val implementations = methods.map(implementation(_, client, service.getFullName, routingParameters)).mkString("\n")
+    val implementations = methods.map(implementation(_, client, routingParameters)).mkString("\n")
+    val headersSupport =
+      if (methods.isEmpty) ""
+      else
+        s"""  private val _serviceUri = _root_.zga.auth.Credentials.parseServiceUri(channel.channel.authority, ${Utils.escapeScalaString(service.getFullName)})
+          |
+          |  private def _headers(using $Trace) = _serviceUri match {
+          |    case _root_.scala.Right(uri) => auth.metadata(uri)
+          |    case _root_.scala.Left(status) => $ZIO.fail(status)
+          |  }
+          |""".stripMargin
     val interfaces = methods.map(interface).mkString("\n")
     val grpcMembers = methods.flatMap(m => methodDescriptor(service, m) :: routingConstant(m, routingParameters).toList).mkString("\n\n")
     val grpcService = serviceDescriptor(service)
@@ -89,7 +99,7 @@ object ZioGrpcGenerator {
       |  auth: $auth,
       |  options: $CallOptions
       |) extends $client {
-      |
+      |$headersSupport
       |  def $WithAuth(auth: $auth): $client = {
       |    new ${client}Live(channel, auth, options)
       |  }
@@ -173,7 +183,6 @@ object ZioGrpcGenerator {
   private def implementation(
     method: MethodDescriptor,
     clientName: String,
-    serviceName: String,
     routingParameters: RoutingParameters,
   ) = {
     val (call, suspend) = method match {
@@ -182,13 +191,12 @@ object ZioGrpcGenerator {
       case m if m.isServerStreaming => (s"$ClientCalls.serverStreaming", s"$ZStream.suspend")
       case _ => (s"$ClientCalls.unary", s"$ZIO.suspendSucceed")
     }
-    val headers = s"auth.metadata(channel.channel.authority, ${Utils.escapeScalaString(serviceName)})"
     val requestCallArg = if (omitsRequest(method)) method.getInputType.scalaPath else "request"
     val routing =
       if (routingParameters.get(method).isEmpty) "_root_.scala.Nil" else s"$clientName.Grpc.${routingConstantName(method)}"
     s"""${signature(method)} = $suspend {
       |  val opts = deadline.fold(options)(d => options.withDeadline(d))
-      |  $call(channel.channel, $clientName.Grpc.${methodConstant(method)}, opts, $headers, $routing, $requestCallArg)
+      |  $call(channel.channel, $clientName.Grpc.${methodConstant(method)}, opts, _headers, $routing, $requestCallArg)
       |}""".stripMargin
   }
 

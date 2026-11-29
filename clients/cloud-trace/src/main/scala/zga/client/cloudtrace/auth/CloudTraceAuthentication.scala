@@ -7,6 +7,8 @@ import zga.client.SafeMetadata
 import zio.Trace
 import zio.ZIO
 
+import java.net.URI
+
 object CloudTraceAuthentication {
 
   // https://github.com/googleapis/google-cloud-java/blob/v1.93.0/java-trace/google-cloud-trace/src/main/java/com/google/cloud/trace/v2/stub/TraceServiceStubSettings.java#L108
@@ -26,10 +28,7 @@ object CloudTraceAuthentication {
 
 final class CloudTraceAuthentication(credentials: Credentials) {
 
-  def metadata(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, SafeMetadata] = {
-    Credentials
-      .serviceUri(authority, serviceName)
-      .flatMap(credentials.headers(_))
-      .flatMap(SafeMetadata.fromMetadata(_))
+  private[client] def metadata(uri: URI)(using Trace): ZIO[Any, Status, SafeMetadata] = {
+    credentials.headers(uri).flatMap(SafeMetadata.fromMetadata(_))
   }
 }

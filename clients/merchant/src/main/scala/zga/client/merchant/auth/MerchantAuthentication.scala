@@ -7,6 +7,8 @@ import zga.client.SafeMetadata
 import zio.Trace
 import zio.ZIO
 
+import java.net.URI
+
 object MerchantAuthentication {
 
   // every Merchant API service uses the same host and scope, see e.g.
@@ -26,10 +28,7 @@ object MerchantAuthentication {
 
 final class MerchantAuthentication(credentials: Credentials) {
 
-  def metadata(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, SafeMetadata] = {
-    Credentials
-      .serviceUri(authority, serviceName)
-      .flatMap(credentials.headers(_))
-      .flatMap(SafeMetadata.fromMetadata(_))
+  private[client] def metadata(uri: URI)(using Trace): ZIO[Any, Status, SafeMetadata] = {
+    credentials.headers(uri).flatMap(SafeMetadata.fromMetadata(_))
   }
 }

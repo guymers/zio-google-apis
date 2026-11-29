@@ -94,6 +94,9 @@ object CredentialsTest extends ZIOSpecDefault {
           assertTrue(serviceUri.toString == "https://localhost:8080/test.Service")
         }
       },
+      test("parseServiceUri fails with UNAUTHENTICATED for an invalid authority") {
+        assertTrue(statusCode(Credentials.parseServiceUri("[::1", "test.Service")) == Some(Status.Code.UNAUTHENTICATED))
+      },
     ),
   ) @@ TestAspect.timeout(15.seconds)
 
