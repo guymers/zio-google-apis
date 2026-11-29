@@ -258,10 +258,14 @@ private[codegen] object CodecGenerator {
         val leafCases = fragments(leaf).cases
         groupOf.get(leaf).fold(leafCases)(group => leafCases.map(c => c.copy(read = s"_touch_$group(); ${c.read}", bytes = c.bytes + TouchBytes)))
       }
-      val parts = Utils.chunkBy(cases, MaxMethodBytes)(_.bytes)
-      val reads = parts.indices.map(i => s"read$i(tag)").mkString(" || ")
+      // sort cases by tag so each split method holds a disjoint tag range and
+      // `read` dispatches directly to the single method that can contain `tag`
+      val parts = Utils.chunkBy(cases.sortBy(_.tag), MaxMethodBytes)(_.bytes).toVector
+      // `dispatchRead` cannot name the method of a tag when there is no part to hold it
+      if (parts.isEmpty) throw IllegalArgumentException(s"${m.getFullName} has no read cases to split")
+      val reads = dispatchRead(parts, from = 0, until = parts.length)
       val readMethods = parts.zipWithIndex.map { (cases, i) =>
-        s"""def read$i(tag: _root_.scala.Int): _root_.scala.Boolean = tag match {
+        s"""private def read$i(tag: _root_.scala.Int): _root_.scala.Boolean = tag match {
           |${cases.map(c => s"case ${c.tag} =>\n  ${c.read}\n  true").mkString("\n")}
           |  case _ => false
           |}""".stripMargin
@@ -314,6 +318,22 @@ private[codegen] object CodecGenerator {
           |${constructMethods.mkString("\n\n")}
           |}""".stripMargin,
       )
+    }
+  }
+
+  /**
+   * Dispatches a tag to the single `read$i` method whose sorted tag range can
+   * contain it, using a binary tree of range checks.
+   */
+  private def dispatchRead(parts: IndexedSeq[List[ReadCase]], from: Int, until: Int): String = {
+    if (until - from == 1) {
+      s"read$from(tag)"
+    } else {
+      val mid = (from + until) / 2
+      val left = dispatchRead(parts, from = from, until = mid)
+      val right = dispatchRead(parts, from = mid, until = until)
+      val leftBranch = if (mid - from == 1) left else s"{ $left }"
+      s"if (tag <= ${parts(mid - 1).last.tag}) $leftBranch else $right"
     }
   }
 
