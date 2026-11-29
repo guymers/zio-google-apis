@@ -18,6 +18,8 @@ import zga.codectest.Level
 import zga.codectest.Levels
 import zga.codectest.Maps
 import zga.codectest.Node
+import zga.codectest.Only
+import zga.codectest.Onlys
 import zga.codectest.Optionals
 import zga.codectest.Proto2Java
 import zga.codectest.Proto3Java
@@ -91,9 +93,13 @@ object MessageCodecTest extends ZIOSpecDefault {
         assertTrue(roundTrip(optionals) == optionals) &&
         assertTrue(roundTrip(repeated) == repeated)
       },
-      test("unrecognized enum values") {
+      test("unrecognized enum value") {
         val value = Sparses(single = Sparse.fromValue(99))
         assertTrue(roundTrip(value) == value)
+      },
+      test("unrecognized negative enum value") {
+        val negative = Optionals(color = Some(Color.fromValue(-1)))
+        assertTrue(roundTrip(negative) == negative)
       },
       test("repeated fields") {
         val value = FieldMask(paths = Chunk("a", "b.c", "d"))
@@ -365,7 +371,8 @@ object MessageCodecTest extends ZIOSpecDefault {
         assertTrue(Color.Recognized.values.map(v => v.toString -> v.value).toList == numbers(Proto3Java.Color.getDescriptor)) &&
         assertTrue(Sparse.Recognized.values.map(v => v.toString -> v.value).toList == numbers(Proto3Java.Sparse.getDescriptor)) &&
         assertTrue(Size.values.map(v => v.toString -> v.value).toList == numbers(Proto2Java.Size.getDescriptor)) &&
-        assertTrue(Level.values.map(v => v.toString -> v.value).toList == numbers(Proto2Java.Level.getDescriptor))
+        assertTrue(Level.values.map(v => v.toString -> v.value).toList == numbers(Proto2Java.Level.getDescriptor)) &&
+        assertTrue(Only.values.map(v => v.toString -> v.value).toList == numbers(Proto2Java.Only.getDescriptor))
       },
       test("enums numbered other than by ordinal") {
         val sparse = Sparses(
@@ -389,6 +396,16 @@ object MessageCodecTest extends ZIOSpecDefault {
         assertTrue(Sparse.fromValue(Sparse.ALSO_TEN.value) == Sparse.TEN) &&
         assertTrue(MessageCodec[Levels].toByteArray(levels).sameElements(javaLevels.toByteArray)) &&
         assertTrue(MessageCodec[Levels].parseFrom(javaLevels.toByteArray) == levels)
+      },
+      test("an enum with a single distinct number") {
+        val value = Onlys(only = Some(Only.ONLY))
+        val java = Proto2Java.Onlys.newBuilder.setOnly(Proto2Java.Only.ONLY).build()
+        assertTrue(MessageCodec[Onlys].toByteArray(value).sameElements(java.toByteArray)) &&
+        assertTrue(MessageCodec[Onlys].parseFrom(java.toByteArray) == value) &&
+        assertTrue(Only.ONLY.value == 7) &&
+        assertTrue(Only.fromValue(7).contains(Only.ONLY)) &&
+        assertTrue(Only.fromValue(0).isEmpty) &&
+        assertTrue(Only.fromValue(8).isEmpty)
       },
       test("a message split into chunks writes its fields in field number order") {
         val value = Large(
