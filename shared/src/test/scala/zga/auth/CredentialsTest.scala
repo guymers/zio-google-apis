@@ -1,6 +1,7 @@
 package zga.auth
 
 import com.google.auth.Credentials as GoogleAuthCredentials
+import com.google.auth.RequestMetadataCallback
 import com.google.auth.Retryable
 import io.grpc.Metadata
 import io.grpc.Status
@@ -12,6 +13,7 @@ import zio.test.assertTrue
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 
@@ -79,6 +81,53 @@ object CredentialsTest extends ZIOSpecDefault {
         assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
       }
     },
+    test("uses the async callback API without hopping threads on a cache hit") {
+      val callbackThread = new AtomicReference[Thread]()
+      val raw = Map("authorization" -> List("Bearer cached").asJava).asJava
+      val creds = new GoogleAuthCredentials {
+        override def getAuthenticationType = "test"
+        override def getRequestMetadata(uri: URI) = throw new AssertionError("blocking path should not be used")
+        override def getRequestMetadata(uri: URI, executor: Executor, callback: RequestMetadataCallback): Unit = {
+          callbackThread.set(Thread.currentThread())
+          callback.onSuccess(raw)
+        }
+        override def hasRequestMetadata = true
+        override def hasRequestMetadataOnly = true
+        override def refresh() = ()
+      }
+      val credentials = new Credentials(creds)
+      for {
+        headers <- credentials.headers(uri)
+      } yield {
+        assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer cached")) &&
+        assertTrue(!callbackThread.get().getName.contains("blocking"))
+      }
+    },
+    test("caches converted metadata by raw map identity without sharing mutations") {
+      val firstRaw = Map("authorization" -> List("Bearer token-1").asJava).asJava
+      val secondRaw = Map("authorization" -> List("Bearer token-2").asJava).asJava
+      val currentRaw = new AtomicReference[java.util.Map[String, java.util.List[String]]](firstRaw)
+      val credentials = new Credentials(new GoogleAuthCredentials {
+        override def getAuthenticationType = "test"
+        override def getRequestMetadata(uri: URI) = currentRaw.get()
+        override def hasRequestMetadata = true
+        override def hasRequestMetadataOnly = true
+        override def refresh() = ()
+      })
+      val extraKey = Metadata.Key.of("x-extra", Metadata.ASCII_STRING_MARSHALLER)
+      for {
+        h1 <- credentials.headers(uri)
+        _ = h1.put(extraKey, "mutated")
+        h2 <- credentials.headers(uri)
+        _ = currentRaw.set(secondRaw)
+        h3 <- credentials.headers(uri)
+      } yield {
+        assertTrue(Option(h1.get(authorizationKey)) == Some("Bearer token-1")) &&
+        assertTrue(Option(h2.get(authorizationKey)) == Some("Bearer token-1")) &&
+        assertTrue(Option(h2.get(extraKey)).isEmpty) &&
+        assertTrue(Option(h3.get(authorizationKey)) == Some("Bearer token-2"))
+      }
+    },
     suite("service URI")(
       test("uses https and omits the default port") {
         for {
@@ -93,6 +142,9 @@ object CredentialsTest extends ZIOSpecDefault {
         } yield {
           assertTrue(serviceUri.toString == "https://localhost:8080/test.Service")
         }
+      },
+      test("parseServiceUri fails with UNAUTHENTICATED for an invalid authority") {
+        assertTrue(statusCode(Credentials.parseServiceUri("[::1", "test.Service")) == Some(Status.Code.UNAUTHENTICATED))
       },
     ),
   ) @@ TestAspect.timeout(15.seconds)

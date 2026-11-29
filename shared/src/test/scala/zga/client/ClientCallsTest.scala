@@ -100,6 +100,17 @@ object ClientCallsTest extends ZIOSpecDefault {
           assertTrue(call.halfCloseCalls == 0)
         }
       } ::
+      test("returns an early server error on start without sending the request") {
+        val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(call.sent.isEmpty) &&
+          assertTrue(call.halfCloseCalls == 0)
+        }
+      } ::
       test("sets the routing header from the request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
@@ -292,6 +303,20 @@ object ClientCallsTest extends ZIOSpecDefault {
         } yield {
           assertTrue(exit.isFailure) &&
           assertTrue(call.cancelled == List("ZIO Failure"))
+        }
+      } ::
+      test("returns an early server error on start without sending the request") {
+        val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(call.sent.isEmpty) &&
+          assertTrue(call.halfCloseCalls == 0)
         }
       } ::
       test("sets the routing header from the request") {

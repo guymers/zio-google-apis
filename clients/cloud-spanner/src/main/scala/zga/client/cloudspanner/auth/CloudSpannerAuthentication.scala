@@ -7,6 +7,8 @@ import zga.client.SafeMetadata
 import zio.Trace
 import zio.ZIO
 
+import java.net.URI
+
 object CloudSpannerAuthentication {
 
   // https://github.com/googleapis/java-spanner/blob/v6.113.0/google-cloud-spanner/src/main/java/com/google/cloud/spanner/v1/stub/SpannerStubSettings.java#L136
@@ -37,10 +39,11 @@ object CloudSpannerAuthentication {
 
 final class CloudSpannerAuthentication(credentials: Credentials) {
 
+  def metadata(uri: URI)(using Trace): ZIO[Any, Status, SafeMetadata] = {
+    credentials.headers(uri).flatMap(SafeMetadata.fromMetadata(_))
+  }
+
   def metadata(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, SafeMetadata] = {
-    Credentials
-      .serviceUri(authority, serviceName)
-      .flatMap(credentials.headers(_))
-      .flatMap(SafeMetadata.fromMetadata(_))
+    Credentials.serviceUri(authority, serviceName).flatMap(metadata)
   }
 }

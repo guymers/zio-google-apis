@@ -1,6 +1,7 @@
 package zga.auth
 
 import com.google.auth.Credentials as GoogleAuthCredentials
+import com.google.auth.RequestMetadataCallback
 import com.google.auth.Retryable
 import com.google.auth.oauth2.GoogleCredentials
 import io.grpc.Metadata
@@ -10,6 +11,7 @@ import zio.ZIO
 
 import java.net.URI
 import java.util.Base64
+import scala.util.control.NonFatal
 
 object Credentials {
 
@@ -27,58 +29,118 @@ object Credentials {
     new Credentials(cred)
   }
 
-  def serviceUri(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, URI] = for {
+  def parseServiceUri(authority: String, serviceName: String): Either[Status, URI] = {
     // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L165
-    uri <- ZIO.attempt {
-      new URI("https", authority, s"/$serviceName", null, null)
-    }.mapError { t =>
-      Status.UNAUTHENTICATED.withDescription("Unable to construct service URI for auth").withCause(t)
-    }
-    uriNoPort <- ZIO.attempt {
-      if (uri.getPort == 443) {
-        new URI(uri.getScheme, uri.getUserInfo, uri.getHost, -1, uri.getPath, uri.getQuery, uri.getFragment)
-      } else {
-        uri
+    val uri =
+      try Right(new URI("https", authority, s"/$serviceName", null, null))
+      catch {
+        case NonFatal(t) =>
+          Left(Status.UNAUTHENTICATED.withDescription("Unable to construct service URI for auth").withCause(t))
       }
-    }.mapError { t =>
-      Status.UNAUTHENTICATED.withDescription("Unable to construct service URI after removing port").withCause(t)
+    uri.flatMap { u =>
+      if (u.getPort == 443) {
+        try Right(new URI(u.getScheme, u.getUserInfo, u.getHost, -1, u.getPath, u.getQuery, u.getFragment))
+        catch {
+          case NonFatal(t) =>
+            Left(Status.UNAUTHENTICATED.withDescription("Unable to construct service URI after removing port").withCause(t))
+        }
+      } else {
+        Right(u)
+      }
     }
-  } yield uriNoPort
+  }
+
+  def serviceUri(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, URI] = {
+    ZIO.suspendSucceed(ZIO.fromEither(parseServiceUri(authority, serviceName)))
+  }
+
+  private case class CachedHeaders(
+    raw: java.util.Map[String, java.util.List[String]],
+    headers: Metadata,
+  )
 }
 
 final class Credentials(credentials: GoogleAuthCredentials) {
 
+  @volatile private var cached: Credentials.CachedHeaders = null
+
   def headers(uri: URI)(using Trace): ZIO[Any, Status, Metadata] = {
-    ZIO.attemptBlocking {
-      credentials.getRequestMetadata(uri)
-    }.mapAttempt(toHeaders).mapError {
-      // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L148
-      case e: Retryable if e.isRetryable =>
-        Status.UNAVAILABLE
-          .withDescription("Credentials failed to obtain metadata")
-          .withCause(e)
-      case t =>
-        Status.UNAUTHENTICATED
-          .withDescription("Failed computing credential metadata")
-          .withCause(t)
+    ZIO.blockingExecutor.flatMap { blockingExecutor =>
+      ZIO.async[Any, Status, Metadata] { cb =>
+        val callback = new RequestMetadataCallback {
+          override def onSuccess(metadata: java.util.Map[String, java.util.List[String]]): Unit = {
+            val result =
+              try {
+                val headers = toHeaders(metadata)
+                ZIO.succeed(headers)
+              } catch {
+                case NonFatal(t) => ZIO.fail(mapError(t))
+              }
+            cb(result)
+          }
+
+          override def onFailure(exception: Throwable): Unit = {
+            cb(ZIO.fail(mapError(exception)))
+          }
+        }
+        try credentials.getRequestMetadata(uri, blockingExecutor.asJava, callback)
+        catch {
+          case NonFatal(t) => cb(ZIO.fail(mapError(t)))
+        }
+      }
     }
   }
 
+  // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L148
+  private def mapError(t: Throwable): Status = t match {
+    case e: Retryable if e.isRetryable =>
+      Status.UNAVAILABLE
+        .withDescription("Credentials failed to obtain metadata")
+        .withCause(e)
+    case other =>
+      Status.UNAUTHENTICATED
+        .withDescription("Failed computing credential metadata")
+        .withCause(other)
+  }
+
+  // `OAuth2Credentials` returns the same unmodifiable map instance while a token
+  // is cached, so caching the converted `Metadata` by reference avoids re-parsing
+  // keys and Base64 values on every RPC. Callers mutate the returned `Metadata`,
+  // so each hit returns a shallow byte-array copy via `Metadata.merge`.
+  private def toHeaders(raw: java.util.Map[String, java.util.List[String]]): Metadata = {
+    if (raw == null) {
+      new Metadata()
+    } else {
+      val current = cached
+      if (current != null && (current.raw eq raw)) {
+        copyMetadata(current.headers)
+      } else {
+        val converted = buildHeaders(raw)
+        cached = Credentials.CachedHeaders(raw, converted)
+        copyMetadata(converted)
+      }
+    }
+  }
+
+  private def copyMetadata(source: Metadata): Metadata = {
+    val copy = new Metadata()
+    copy.merge(source)
+    copy
+  }
+
   // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L195
-  private def toHeaders(metadata: java.util.Map[String, java.util.List[String]]) = {
+  private def buildHeaders(metadata: java.util.Map[String, java.util.List[String]]): Metadata = {
     val headers = new Metadata()
-    if (metadata != null) {
-      metadata.forEach { case (key, values) =>
-        if (key.endsWith(Metadata.BINARY_HEADER_SUFFIX)) {
-          val headerKey = Metadata.Key.of(key, Metadata.BINARY_BYTE_MARSHALLER)
-          values.forEach { value =>
-            headers.put(headerKey, Base64.getDecoder.decode(value));
-          }
-        } else {
-          val headerKey = Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER)
-          values.forEach { value =>
-            headers.put(headerKey, value)
-          }
+    metadata.forEach { case (key, values) =>
+      if (key.endsWith(Metadata.BINARY_HEADER_SUFFIX)) {
+        val headerKey = Metadata.Key.of(key, Metadata.BINARY_BYTE_MARSHALLER)
+        values.forEach { value =>
+          headers.put(headerKey, Base64.getDecoder.decode(value))
+        }
+      } else {
+        val headerKey = Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER)
+        values.forEach { value =>
+          headers.put(headerKey, value)
         }
       }
     }

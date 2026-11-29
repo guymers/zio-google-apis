@@ -8,6 +8,8 @@ import zga.client.SafeMetadata
 import zio.Trace
 import zio.ZIO
 
+import java.net.URI
+
 object AdsAuthentication {
 
   // https://github.com/googleads/google-ads-java/blob/48.0.0/google-ads/src/main/java/com/google/ads/googleads/lib/GoogleAdsClient.java#L170
@@ -35,9 +37,13 @@ object AdsAuthentication {
   ) {
     def metadata = {
       val m = new Metadata
-      loginCustomerId.foreach(id => m.put(Headers.LoginCustomerId, id.value))
-      linkedCustomerId.foreach(id => m.put(Headers.LinkedCustomerId, id.value))
+      putInto(m)
       m
+    }
+
+    private[auth] def putInto(metadata: Metadata): Unit = {
+      loginCustomerId.foreach(id => metadata.put(Headers.LoginCustomerId, id.value))
+      linkedCustomerId.foreach(id => metadata.put(Headers.LinkedCustomerId, id.value))
     }
   }
 
@@ -56,12 +62,15 @@ object AdsAuthentication {
 
 final class AdsAuthentication(credentials: Credentials, headers: AdsAuthentication.Headers) {
 
-  def metadata(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, SafeMetadata] = for {
-    uri <- Credentials.serviceUri(authority, serviceName)
+  def metadata(uri: URI)(using Trace): ZIO[Any, Status, SafeMetadata] = for {
     metadata <- credentials.headers(uri)
-    _ = metadata.merge(headers.metadata)
+    _ = headers.putInto(metadata)
     safe <- SafeMetadata.fromMetadata(metadata)
   } yield safe
+
+  def metadata(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, SafeMetadata] = {
+    Credentials.serviceUri(authority, serviceName).flatMap(metadata)
+  }
 
   def withLoginCustomerId(loginCustomerId: LoginCustomerId) = {
     new AdsAuthentication(credentials, headers.copy(loginCustomerId = Some(loginCustomerId)))
