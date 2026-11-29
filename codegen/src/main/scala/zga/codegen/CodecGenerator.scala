@@ -500,26 +500,35 @@ private[codegen] object CodecGenerator {
       ReadCase(tag(f, WireFormat.WIRETYPE_LENGTH_DELIMITED), s"$create; reader.packed($add)", 2 * ReadBytes)
     }
     val dataSize = fixedSize(f) match {
-      case Some(size) => s"$path.length * $size"
-      case None => s"$MessageCodec.dataSize($path)(v => ${valueSize(f, "v")})"
+      case Some(size) => s"$variable.length * $size"
+      case None => s"$MessageCodec.${dataSizeMethod(f)}($variable)(v => ${valueSize(f, "v")})"
     }
+    val writeEach = s"$MessageCodec.${writeEachMethod(f)}"
     val (size, write) = if (f.isPacked) {
       (
-        s"""if ($path.nonEmpty) {
+        s"""val $variable = $path
+          |if ($variable.nonEmpty) {
           |  size += ${tagSize(f)} + sizes.delimited($dataSize)
           |}""".stripMargin,
-        s"""if ($path.nonEmpty) {
+        s"""val $variable = $path
+          |if ($variable.nonEmpty) {
           |  output.writeTag(${f.getNumber}, ${WireFormat.WIRETYPE_LENGTH_DELIMITED})
           |  sizes.writeLength(output)
-          |  $path.foreach(v => ${writeValue(f, "v")})
+          |  $writeEach($variable)(v => ${writeValue(f, "v")})
           |}""".stripMargin,
       )
     } else {
       (
-        s"size += $path.length * ${tagSize(f)} + $dataSize",
-        s"""$path.foreach { v =>
-          |  ${writeTag(f)}
-          |  ${writeValue(f, "v")}
+        s"""val $variable = $path
+          |if ($variable.nonEmpty) {
+          |  size += $variable.length * ${tagSize(f)} + $dataSize
+          |}""".stripMargin,
+        s"""val $variable = $path
+          |if ($variable.nonEmpty) {
+          |  $writeEach($variable) { v =>
+          |    ${writeTag(f)}
+          |    ${writeValue(f, "v")}
+          |  }
           |}""".stripMargin,
       )
     }
@@ -573,14 +582,20 @@ private[codegen] object CodecGenerator {
       ),
       argument = appended(variable, path),
       default = f.scalaDefaultValue,
-      size = s"size += $path.size * ${tagSize(f)} + $MessageCodec.mapSize($path, sizes)((k, v) => $entrySize)",
-      write = s"""$path.foreachEntry { (k, v) =>
-        |  ${writeTag(f)}
-        |  sizes.writeLength(output)
-        |  ${writeTag(key)}
-        |  ${writeValue(key, "k")}
-        |  ${writeTag(value)}
-        |  ${writeValue(value, "v")}
+      size = s"""val $variable = $path
+        |if ($variable.nonEmpty) {
+        |  size += $variable.size * ${tagSize(f)} + $MessageCodec.mapSize($variable, sizes)((k, v) => $entrySize)
+        |}""".stripMargin,
+      write = s"""val $variable = $path
+        |if ($variable.nonEmpty) {
+        |  $variable.foreachEntry { (k, v) =>
+        |    ${writeTag(f)}
+        |    sizes.writeLength(output)
+        |    ${writeTag(key)}
+        |    ${writeValue(key, "k")}
+        |    ${writeTag(value)}
+        |    ${writeValue(value, "v")}
+        |  }
         |}""".stripMargin,
       writeBytes = 4 * WriteBytes,
     )
@@ -637,6 +652,21 @@ private[codegen] object CodecGenerator {
     case Descriptors.FieldDescriptor.JavaType.DOUBLE => Some("_root_.zio.ChunkBuilder.Double")
     case Descriptors.FieldDescriptor.JavaType.BOOLEAN => Some("_root_.zio.ChunkBuilder.Boolean")
     case _ => None
+  }
+
+  private def dataSizeMethod(f: Descriptors.FieldDescriptor) = f.getJavaType match {
+    case Descriptors.FieldDescriptor.JavaType.INT => "dataSizeInt"
+    case Descriptors.FieldDescriptor.JavaType.LONG => "dataSizeLong"
+    case _ => "dataSize"
+  }
+
+  private def writeEachMethod(f: Descriptors.FieldDescriptor) = f.getJavaType match {
+    case Descriptors.FieldDescriptor.JavaType.INT => "writeEachInt"
+    case Descriptors.FieldDescriptor.JavaType.LONG => "writeEachLong"
+    case Descriptors.FieldDescriptor.JavaType.FLOAT => "writeEachFloat"
+    case Descriptors.FieldDescriptor.JavaType.DOUBLE => "writeEachDouble"
+    case Descriptors.FieldDescriptor.JavaType.BOOLEAN => "writeEachBoolean"
+    case _ => "writeEach"
   }
 
   private def fixedSize(f: Descriptors.FieldDescriptor) = f.getType match {
