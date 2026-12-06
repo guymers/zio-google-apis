@@ -226,10 +226,12 @@ object GeneratorTest extends ZIOSpecDefault {
           stringField(name = "val"),
           stringField(name = "match", number = 2),
           stringField(name = "export", number = 3),
+          stringField(name = "this", number = 4),
         ))
         assertTrue(output.contains("""  `val`: _root_.scala.Predef.String = "",""")) &&
         assertTrue(output.contains("""  `match`: _root_.scala.Predef.String = "",""")) &&
-        assertTrue(output.contains("""  `export`: _root_.scala.Predef.String = "","""))
+        assertTrue(output.contains("""  `export`: _root_.scala.Predef.String = "",""")) &&
+        assertTrue(output.contains("""  `this`: _root_.scala.Predef.String = "","""))
       },
       test("soft keywords are unescaped") {
         val output = generate(List(stringField(name = "extension")))
@@ -299,6 +301,7 @@ object GeneratorTest extends ZIOSpecDefault {
       },
       test("rejects a field that converts to a member of the case class") {
         val names = List(
+          "_",
           "wait",
           "to_string",
           "hash_code",
@@ -731,6 +734,12 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(List("Recognized", "Unrecognized").forall { name =>
           Try(Generator.printFile(Descriptors.FileDescriptor.buildFrom(enumFile(name, "proto2"), Array.empty))).isSuccess
         })
+      },
+      test("rejects an enum value named '_'") {
+        assertTrue(
+          Try(Generator.printFile(Descriptors.FileDescriptor.buildFrom(enumFile("_"), Array.empty))).isFailure &&
+          Try(Generator.printFile(Descriptors.FileDescriptor.buildFrom(enumFile("_", "proto2"), Array.empty))).isFailure,
+        )
       },
     ),
     suite("oneofs")(

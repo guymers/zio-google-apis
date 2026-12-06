@@ -11,6 +11,7 @@ object Generator {
   private val deprecatedAnnotation = """@scala.deprecated(message="in proto file", "")"""
 
   private val ReservedEnumMemberNames = Set(
+    "_",
     "fromValue",
     "name",
     "numbers",
@@ -27,6 +28,7 @@ object Generator {
   )
 
   private val ReservedFieldNames = Set(
+    "_",
     "canEqual",
     "clone",
     "copy",
