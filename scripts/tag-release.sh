@@ -37,11 +37,12 @@ point_version() {
   major=${major%%.*}
   found=$(
     git -C "$googleapis_dir" log --format=%s -- "$rel" 2>/dev/null |
-      grep -m 1 -oE "v${major}[._][0-9]+"
+      grep -m 1 -oE "(^|[^[:alnum:]_])v${major}[._][0-9]+($|[^[:alnum:]_])" |
+      head -n 1 |
+      grep -oE "v${major}[._][0-9]+"
   ) || true
 
   found=${found:-$symlink_version}
-  found=${found##* }
   # point releases were historically spelled v25_2 and are now v26.1
   printf '%s' "${found//_/.}"
 }
