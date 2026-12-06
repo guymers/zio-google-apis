@@ -195,15 +195,21 @@ object Routing {
           case _ => None
         }
       case Segment.Variable(name, pattern) :: rest =>
-        // A variable must bind at least one segment. `**` can match zero
-        // segments, but binding the variable to "" would only produce a useless
-        // empty request param, so such a match is treated as no match.
+        // A variable must bind a non-empty value. `**` can match zero segments
+        // or a single empty segment (e.g. a trailing slash), but binding the
+        // variable to "" would only produce a useless empty request param, so
+        // such a match is treated as no match.
         (value.length to 1 by -1).view
           .flatMap { count =>
             val prefix = value.take(count)
-            matchSegments(pattern, prefix).flatMap { bindings =>
-              matchSegments(rest, value.drop(count)).map { remaining =>
-                (name -> prefix.mkString("/")) :: bindings ::: remaining
+            val bound = prefix.mkString("/")
+            if (bound.isEmpty) {
+              None
+            } else {
+              matchSegments(pattern, prefix).flatMap { bindings =>
+                matchSegments(rest, value.drop(count)).map { remaining =>
+                  (name -> bound) :: bindings ::: remaining
+                }
               }
             }
           }
