@@ -45,6 +45,17 @@ object StreamingClientCallListenerTest extends ZIOSpecDefault {
         assertTrue(exit.causeOption.flatMap(_.failureOption).map(_.trailers.get(trailerKey)) == Some("value"))
       }
     },
+    test("preserves the status when onClose receives null trailers") {
+      for {
+        listener <- StreamingClientCallListener.make[String]
+        _ <- ZIO.succeed(listener.onClose(Status.PERMISSION_DENIED.withDescription("denied"), null))
+        exit <- listener.stream.runDrain.exit
+      } yield {
+        assertErrorIs[Error.PermissionDenied](exit) &&
+        assertTrue(exit.causeOption.flatMap(_.failureOption).flatMap(_.description).contains("denied")) &&
+        assertTrue(exit.causeOption.flatMap(_.failureOption).exists(_.trailers != null))
+      }
+    },
     test("wakes a waiting consumer across threads and preserves message order") {
       val expected = (1 to 100).map(i => s"msg-$i").toList
       val consumerThread = new AtomicReference[Thread]()

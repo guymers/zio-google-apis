@@ -233,7 +233,8 @@ object Error {
   }
 
   def fromStatusAndTrailers(status: Status, trailers: Metadata): Cause[Error] = {
-    @threadUnsafe lazy val rpcStatus = RpcStatus.fromTrailers(trailers)
+    val safeTrailers = Option(trailers).getOrElse(emptyMetadata)
+    @threadUnsafe lazy val rpcStatus = RpcStatus.fromTrailers(safeTrailers)
 
     fromStatusParts(
       status = status,
@@ -241,7 +242,7 @@ object Error {
       cause = Option(status.getCause),
       details = rpcStatus.map(_.details).getOrElse(Chunk.empty),
       unparseableDetails = rpcStatus.map(_.unparseableDetails).getOrElse(Chunk.empty),
-      trailers = trailers,
+      trailers = safeTrailers,
     )
   }
 

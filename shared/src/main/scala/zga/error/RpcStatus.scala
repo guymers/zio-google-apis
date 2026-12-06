@@ -201,7 +201,8 @@ object RpcStatus {
   private val RpcStatusKey = Metadata.Key.of("grpc-status-details-bin", Metadata.BINARY_BYTE_MARSHALLER)
 
   def fromTrailers(trailers: Metadata): Option[RpcStatus] = for {
-    data <- Option(trailers.get(RpcStatusKey))
+    metadata <- Option(trailers)
+    data <- Option(metadata.get(RpcStatusKey))
     status <- Try(zga.google.rpc.Status.messageCodec.parseFrom(data)).toOption
     (unparseableDetails, details) = status.details.partitionMap(a => Details.from(a).left.map((a, _)))
   } yield RpcStatus(code = status.code, message = status.message, details, unparseableDetails)
