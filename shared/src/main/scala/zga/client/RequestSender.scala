@@ -52,6 +52,8 @@ private[client] final class RequestSender[Req] private (
     ZIO.ifZIO(awaitReady)(whileOpen(call.sendMessage(message)) *> isClosed.negate, ZIO.succeed(false))
   }
 
+  def request(numMessages: Int)(using Trace): ZIO[Any, Status, Unit] = whileOpen(call.request(numMessages))
+
   def halfClose(using Trace): ZIO[Any, Status, Unit] = whileOpen(call.halfClose())
 
   private def signal(): Unit = {

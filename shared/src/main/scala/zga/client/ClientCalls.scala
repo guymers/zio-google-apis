@@ -147,7 +147,7 @@ object ClientCalls {
   )(using Trace): ZIO[R, Status, Unit] = RequestSender.make(call).flatMap { sender =>
     ZIO.interruptibleMask { restore =>
       call.start(sender.listener(listener), headers) *>
-        call.request(responses) *>
+        sender.request(responses) *>
         sendAll(sender, restore, requests) *>
         sender.halfClose
     }
@@ -191,12 +191,14 @@ object ClientCalls {
   )(using Trace): ZIO[R, Error, Res] = UnaryClientCallListener.make[Res].flatMap { listener =>
     // request 2 so that a server that sends more than one response is
     // able to deliver it, letting the listener reject the protocol error
-    val send = sendRequests(call, listener, headers, 2, requests)
+    val send = sendRequests(call, listener, headers, 2, requests).handleStatus.catchAll { err =>
+      if (listener.isDone) ZIO.unit else ZIO.fail(err)
+    }
     // interruptible even in an uninterruptible region
     val result = listener.result.interruptible
     // the server can close the call before every request is sent, for
     // example to reject it, so sending stops as soon as there is a result
-    (send.handleStatus *> result).raceFirst(result)
+    (send *> result).raceFirst(result)
   }
 
   private def singleRequestStreamingCall[Req, Res](
@@ -215,10 +217,12 @@ object ClientCalls {
     headers: SafeMetadata,
     requests: ZStream[R, Status, Req],
   )(using Trace): ZStream[R, Error, Res] = ZStream.unwrap(StreamingClientCallListener.make[Res].map { listener =>
+    val send = sendRequests(call, listener, headers, 1, requests).handleStatus.catchAll { err =>
+      if (listener.isClosed) ZIO.unit else ZIO.fail(err)
+    }
     // the responses end when the server closes the call, even if requests are still being sent
     ZStream
-      .fromZIO(sendRequests(call, listener, headers, 1, requests))
-      .handleStatus
+      .fromZIO(send)
       .drain
       .merge(listener.streamInterruptible.tap(_ => call.request(1).handleStatus), ZStream.HaltStrategy.Right)
   })
