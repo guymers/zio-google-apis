@@ -577,6 +577,69 @@ object GeneratorTest extends ZIOSpecDefault {
         ))).contains("@_root_.scala.annotation.nowarn(\"cat=deprecation\")\nobject Message extends _root_.zga.common.MessageCodec[_root_.test.Message] {")) &&
         assertTrue(!generate(List(stringField())).contains("nowarn"))
       },
+      test("a codec of a deprecated message or deprecated referenced type does not warn") {
+        val deprecatedMsg = DescriptorProto.newBuilder
+          .setName("Old")
+          .setOptions(MessageOptions.newBuilder.setDeprecated(true))
+          .addField(stringField())
+        val deprecatedEnum = EnumDescriptorProto.newBuilder
+          .setName("OldKind")
+          .setOptions(com.google.protobuf.DescriptorProtos.EnumOptions.newBuilder.setDeprecated(true))
+          .addValue(EnumValueDescriptorProto.newBuilder.setName("OLD_KIND_UNSPECIFIED").setNumber(0))
+        val holder = DescriptorProto.newBuilder
+          .setName("Holder")
+          .addField(field("old", 1, FieldDescriptorProto.Type.TYPE_MESSAGE, typeName = Some(".test.Old")))
+        val enumHolder = DescriptorProto.newBuilder
+          .setName("EnumHolder")
+          .addField(field("kind", 1, FieldDescriptorProto.Type.TYPE_ENUM, typeName = Some(".test.OldKind")))
+        val proto = FileDescriptorProto.newBuilder
+          .setName("test.proto")
+          .setPackage("test")
+          .setSyntax("proto3")
+          .setOptions(FileOptions.newBuilder.setJavaPackage("test"))
+          .addMessageType(deprecatedMsg)
+          .addEnumType(deprecatedEnum)
+          .addMessageType(holder)
+          .addMessageType(enumHolder)
+          .build()
+        val output = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto, Array.empty))
+        assertTrue(output.contains("@_root_.scala.annotation.nowarn(\"cat=deprecation\")\nobject Old extends")) &&
+        assertTrue(output.contains("@_root_.scala.annotation.nowarn(\"cat=deprecation\")\nobject Holder extends")) &&
+        assertTrue(output.contains("@_root_.scala.annotation.nowarn(\"cat=deprecation\")\nobject EnumHolder extends"))
+      },
+      test("a deprecated oneof member is annotated and suppresses codec warnings") {
+        val deprecated = FieldOptions.newBuilder.setDeprecated(true).build()
+        val output = generateOneof(List(oneofField("error", 1, 0, Some(deprecated)), oneofField("response", 2, 0)), List("result"))
+        assertTrue(output.contains("@scala.deprecated(message=\"in proto file\", \"\")\ncase class Error(")) &&
+        assertTrue(output.contains("@_root_.scala.annotation.nowarn(\"cat=deprecation\")\nobject Message extends"))
+      },
+      test("emits scaladoc on oneof member case classes") {
+        val sourceInfo = SourceCodeInfo.newBuilder
+          .addLocation(
+            SourceCodeInfo.Location.newBuilder
+              .addPath(FileDescriptorProto.MESSAGE_TYPE_FIELD_NUMBER)
+              .addPath(0)
+              .addPath(DescriptorProto.FIELD_FIELD_NUMBER)
+              .addPath(0)
+              .setLeadingComments("The error message."),
+          )
+          .build()
+        val proto = FileDescriptorProto.newBuilder
+          .setName("test.proto")
+          .setPackage("test")
+          .setSyntax("proto3")
+          .setOptions(FileOptions.newBuilder.setJavaPackage("test"))
+          .addMessageType(
+            DescriptorProto.newBuilder
+              .setName("Message")
+              .addOneofDecl(com.google.protobuf.DescriptorProtos.OneofDescriptorProto.newBuilder.setName("result"))
+              .addField(oneofField("error", 1, 0)),
+          )
+          .setSourceCodeInfo(sourceInfo)
+          .build()
+        val output = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto, Array.empty))
+        assertTrue(output.contains("  * The error message.\n  */\ncase class Error("))
+      },
     ),
     suite("enums")(
       test("an open enum keeps unrecognized values") {
