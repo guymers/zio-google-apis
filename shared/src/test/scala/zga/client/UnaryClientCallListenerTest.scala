@@ -69,6 +69,17 @@ object UnaryClientCallListenerTest extends ZIOSpecDefault {
         assertTrue(exit.causeOption.flatMap(_.failureOption).map(_.trailers.get(trailerKey)).contains("value"))
       }
     },
+    test("preserves the status when onClose receives null trailers") {
+      for {
+        listener <- UnaryClientCallListener.make[String]
+        _ <- ZIO.succeed(listener.onClose(Status.PERMISSION_DENIED.withDescription("denied"), null))
+        exit <- listener.result.exit
+      } yield {
+        assertErrorIs[Error.PermissionDenied](exit) &&
+        assertTrue(exit.causeOption.flatMap(_.failureOption).flatMap(_.description).contains("denied")) &&
+        assertTrue(exit.causeOption.flatMap(_.failureOption).exists(_.trailers != null))
+      }
+    },
     test("fails on a second response without waiting for the call to close") {
       for {
         listener <- UnaryClientCallListener.make[String]

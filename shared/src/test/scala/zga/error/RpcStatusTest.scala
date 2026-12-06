@@ -106,6 +106,17 @@ object RpcStatusTest extends ZIOSpecDefault {
     test("has no status when the header is absent") {
       assertTrue(RpcStatus.fromTrailers(new Metadata()).isEmpty)
     },
+    test("has no status when trailers are null") {
+      assertTrue(RpcStatus.fromTrailers(null).isEmpty)
+    },
+    test("handles null trailers in Error.fromStatusAndTrailers") {
+      val error = Error.fromStatusAndTrailers(Status.UNAVAILABLE.withDescription("down"), null).failureOption
+
+      assertTrue(error.map(_.code) == Some(Status.Code.UNAVAILABLE)) &&
+      assertTrue(error.flatMap(_.description) == Some("down")) &&
+      assertTrue(error.exists(_.trailers != null)) &&
+      assertTrue(error.exists(_.trailers.keys().isEmpty))
+    },
     test("exposes trailers and details on the base error type") {
       val status = zga.google.rpc.Status(
         code = 8,
