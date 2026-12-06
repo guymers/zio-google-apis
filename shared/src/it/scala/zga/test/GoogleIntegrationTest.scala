@@ -6,11 +6,14 @@ import io.netty.channel.MultiThreadIoEventLoopGroup
 import io.netty.channel.nio.NioIoHandler
 import io.netty.channel.socket.SocketChannel
 import zio.Chunk
+import zio.Scope
 import zio.ZIO
 import zio.ZLayer
 import zio.durationInt
 import zio.test.TestAspect
 import zio.test.ZIOSpec
+
+import java.util.concurrent.TimeUnit
 
 abstract class GoogleIntegrationTest extends ZIOSpec[GoogleIntegrationTest.Env] {
 
@@ -28,9 +31,15 @@ object GoogleIntegrationTest {
 
   private val DefaultNumThreads = 0 // num procs * 2
 
-  private def createEventLoopGroup(numThreads: Int): ZIO[Any, Nothing, EventLoopGroup] = ZIO.succeed {
-    val factory = NioIoHandler.newFactory()
-    new MultiThreadIoEventLoopGroup(numThreads, factory)
+  private def createEventLoopGroup(numThreads: Int): ZIO[Scope, Nothing, EventLoopGroup] = {
+    ZIO.acquireRelease(
+      ZIO.succeed {
+        val factory = NioIoHandler.newFactory()
+        new MultiThreadIoEventLoopGroup(numThreads, factory)
+      },
+    ) { group =>
+      ZIO.attemptBlocking(group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly()).ignore
+    }
   }
 
   class SocketChannelFactory extends ChannelFactory[SocketChannel] {
@@ -41,7 +50,7 @@ object GoogleIntegrationTest {
   }
 
   val layer = ZLayer.make[Env](
-    ZLayer.fromZIO(createEventLoopGroup(DefaultNumThreads)),
+    ZLayer.scoped(createEventLoopGroup(DefaultNumThreads)),
     SocketChannelFactory.layer,
   )
 }
