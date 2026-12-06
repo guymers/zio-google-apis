@@ -167,24 +167,25 @@ object Routing {
         case name :: rest =>
           val field = current.findFieldByName(name)
           if (field == null) {
-            throw IllegalArgumentException(s"${descriptor.getFullName} has no field '$name' for routing parameter '$path'")
+            throw IllegalArgumentException(s"${current.getFullName} has no field '$name' for routing parameter '$path'")
           }
           if (field.isRepeated) {
             val kind = if (field.isMapField) "a map" else "repeated"
-            throw IllegalArgumentException(s"${descriptor.getFullName}.${field.getName} is $kind, which cannot be used for routing parameter '$path'")
+            throw IllegalArgumentException(s"${current.getFullName}.${field.getName} is $kind, which cannot be used for routing parameter '$path'")
           }
           if (rest.nonEmpty && !field.isMessage) {
-            throw IllegalArgumentException(s"${descriptor.getFullName}.${field.getName} is not a message, for routing parameter '$path'")
+            throw IllegalArgumentException(s"${current.getFullName}.${field.getName} is not a message, for routing parameter '$path'")
           }
           if (rest.isEmpty && !isRoutingValueType(field, source)) {
             val fieldType = field.getType.name.toLowerCase(Locale.ROOT)
-            throw IllegalArgumentException(s"${descriptor.getFullName}.${field.getName} has type $fieldType, which cannot be used for routing parameter '$path'")
+            throw IllegalArgumentException(s"${current.getFullName}.${field.getName} has type $fieldType, which cannot be used for routing parameter '$path'")
           }
           loop(if (rest.isEmpty) current else field.getMessageType, rest, field :: fields)
       }
     }
 
-    loop(descriptor, path.split('.').toList, Nil)
+    // a limit of -1 keeps trailing empty segments, so "parent." is rejected
+    loop(descriptor, path.split("\\.", -1).toList, Nil)
   }
 
   /**
@@ -265,7 +266,7 @@ object Routing {
           def value: String = name
         }
 
-        def create(name: String): Option[Name] = Option.when(name.matches("[A-Za-z0-9_.]+"))(name)
+        def create(name: String): Option[Name] = Option.when(name.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*"))(name)
       }
     }
 
