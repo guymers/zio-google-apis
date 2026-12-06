@@ -167,12 +167,15 @@ object RoutingTest extends ZIOSpecDefault {
         assertTrue(Routing.Segment.Variable.Name.create("job.name").map(_.value) == Some("job.name")) &&
         assertTrue(Routing.Segment.Variable.Name.create("table_name").map(_.value) == Some("table_name"))
       },
-      test("rejects a name with any other character, or no characters") {
+      test("rejects a name with any other character, empty segment, or no characters") {
         assertTrue(Routing.Segment.Variable.Name.create("").isEmpty) &&
         assertTrue(Routing.Segment.Variable.Name.create("a b").isEmpty) &&
         assertTrue(Routing.Segment.Variable.Name.create("a/b").isEmpty) &&
         assertTrue(Routing.Segment.Variable.Name.create("a-b").isEmpty) &&
-        assertTrue(Routing.Segment.Variable.Name.create("a~b").isEmpty)
+        assertTrue(Routing.Segment.Variable.Name.create("a~b").isEmpty) &&
+        assertTrue(Routing.Segment.Variable.Name.create(".a").isEmpty) &&
+        assertTrue(Routing.Segment.Variable.Name.create("a.").isEmpty) &&
+        assertTrue(Routing.Segment.Variable.Name.create("a..b").isEmpty)
       },
     ),
     suite("httpPathVariables")(
@@ -359,6 +362,15 @@ object RoutingTest extends ZIOSpecDefault {
       test("rejects an unknown field") {
         val file = serviceDescriptor(method("GetThing", routing = Some(routingRule("missing" -> None))))
         assertTrue(Try(parametersOf(file)).isFailure)
+      },
+      test("rejects a field path with a trailing dot") {
+        val file = serviceDescriptor(method("GetThing", routing = Some(routingRule("parent." -> None))))
+        assertTrue(Try(parametersOf(file)).isFailure)
+      },
+      test("names the nested message when a nested routing field is missing") {
+        val file = serviceDescriptor(method("GetThing", routing = Some(routingRule("item.missing" -> None))))
+        val error = Try(parametersOf(file)).failed.toOption
+        assertTrue(error.exists(_.getMessage.contains("test.Item has no field 'missing'")))
       },
       test("rejects a non-string explicit routing field") {
         val file = serviceDescriptor(method("GetThing", routing = Some(routingRule("size" -> None))))
