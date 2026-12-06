@@ -475,7 +475,12 @@ object Generator {
     val fields = o.getFields.asScala.toList
 
     val cases = fields.map { field =>
-      s"""case class ${field.oneofCaseName}(value: ${field.scalaType}) extends $oneofType {
+      val doc = List(
+        field.comment.map(Comments.formatAsScaladoc(_, ListMap.empty)),
+        Option.when(field.getOptions.getDeprecated)(deprecatedAnnotation),
+      ).flatten.mkString("\n")
+      val prefix = if (doc.isEmpty) "" else s"$doc\n"
+      s"""${prefix}case class ${field.oneofCaseName}(value: ${field.scalaType}) extends $oneofType {
         |${CodecGenerator.printOneofCase(field)}
         |}""".stripMargin
     }
