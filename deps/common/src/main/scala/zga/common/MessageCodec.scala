@@ -171,13 +171,90 @@ object MessageCodec {
    * The total size of the values of a variable width type, without tags.
    */
   private[zga] inline def dataSize[A](values: Chunk[A])(inline size: A => Int): Int = {
+    val len = values.length
     var total = 0
     var i = 0
-    while (i < values.length) {
+    while (i < len) {
       total += size(values(i))
       i += 1
     }
     total
+  }
+
+  private[zga] inline def dataSizeInt(values: Chunk[Int])(inline size: Int => Int): Int = {
+    val len = values.length
+    var total = 0
+    var i = 0
+    while (i < len) {
+      total += size(values.int(i))
+      i += 1
+    }
+    total
+  }
+
+  private[zga] inline def dataSizeLong(values: Chunk[Long])(inline size: Long => Int): Int = {
+    val len = values.length
+    var total = 0
+    var i = 0
+    while (i < len) {
+      total += size(values.long(i))
+      i += 1
+    }
+    total
+  }
+
+  private[zga] inline def writeEach[A](values: Chunk[A])(inline write: A => Unit): Unit = {
+    val len = values.length
+    var i = 0
+    while (i < len) {
+      write(values(i))
+      i += 1
+    }
+  }
+
+  private[zga] inline def writeEachInt(values: Chunk[Int])(inline write: Int => Unit): Unit = {
+    val len = values.length
+    var i = 0
+    while (i < len) {
+      write(values.int(i))
+      i += 1
+    }
+  }
+
+  private[zga] inline def writeEachLong(values: Chunk[Long])(inline write: Long => Unit): Unit = {
+    val len = values.length
+    var i = 0
+    while (i < len) {
+      write(values.long(i))
+      i += 1
+    }
+  }
+
+  private[zga] inline def writeEachFloat(values: Chunk[Float])(inline write: Float => Unit): Unit = {
+    val len = values.length
+    var i = 0
+    while (i < len) {
+      write(values.float(i))
+      i += 1
+    }
+  }
+
+  private[zga] inline def writeEachDouble(values: Chunk[Double])(inline write: Double => Unit): Unit = {
+    val len = values.length
+    var i = 0
+    while (i < len) {
+      write(values.double(i))
+      i += 1
+    }
+  }
+
+  private[zga] inline def writeEachBoolean(values: Chunk[Boolean])(inline write: Boolean => Unit): Unit = {
+    val len = values.length
+    var i = 0
+    while (i < len) {
+      write(values.boolean(i))
+      i += 1
+    }
   }
 
   /**

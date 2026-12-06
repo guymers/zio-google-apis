@@ -5,18 +5,18 @@
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1
 Benchmark                                    Mode  Cnt     Score    Error  Units
-SearchGoogleAdsResponseBenchmark.decode      avgt   10  1274.501 ±  3.937  us/op
-SearchGoogleAdsResponseBenchmark.decodeJava  avgt   10  1272.157 ±  4.507  us/op
-SearchGoogleAdsResponseBenchmark.encode      avgt   10  1134.385 ±  2.773  us/op
-SearchGoogleAdsResponseBenchmark.encodeJava  avgt   10  3421.744 ± 32.306  us/op
+SearchGoogleAdsResponseBenchmark.decode      avgt   10  1240.891 ±  2.201  us/op
+SearchGoogleAdsResponseBenchmark.decodeJava  avgt   10  1270.497 ±  5.549  us/op
+SearchGoogleAdsResponseBenchmark.encode      avgt   10  1168.722 ±  2.859  us/op
+SearchGoogleAdsResponseBenchmark.encodeJava  avgt   10  3445.365 ± 28.028  us/op
 ```
 
 ```
 # JMH version: 1.37
 # VM version: JDK 25.0.5.1, OpenJDK 64-Bit Server VM, 25.0.5.1+2-jvmci-25.6-b29
 Benchmark                                    Mode  Cnt     Score    Error  Units
-SearchGoogleAdsResponseBenchmark.decode      avgt   10   909.485 ± 93.069  us/op
-SearchGoogleAdsResponseBenchmark.decodeJava  avgt   10  1326.270 ± 23.587  us/op
-SearchGoogleAdsResponseBenchmark.encode      avgt   10  1211.421 ± 93.838  us/op
-SearchGoogleAdsResponseBenchmark.encodeJava  avgt   10  3625.745 ± 34.516  us/op
+SearchGoogleAdsResponseBenchmark.decode      avgt   10   856.530 ± 12.261  us/op
+SearchGoogleAdsResponseBenchmark.decodeJava  avgt   10  1321.668 ±  9.657  us/op
+SearchGoogleAdsResponseBenchmark.encode      avgt   10  1209.539 ± 12.393  us/op
+SearchGoogleAdsResponseBenchmark.encodeJava  avgt   10  3643.738 ± 15.979  us/op
 ```
