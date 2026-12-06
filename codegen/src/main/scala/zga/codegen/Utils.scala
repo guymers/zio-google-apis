@@ -40,6 +40,7 @@ object Utils {
     "sealed",
     "super",
     "then",
+    "this",
     "throw",
     "trait",
     "true",
