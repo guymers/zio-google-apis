@@ -211,6 +211,26 @@ object ClientCallsTest extends ZIOSpecDefault {
             .clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream.never)
             .exit
         } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(call.requests.isEmpty) &&
+          assertTrue(call.sent.isEmpty) &&
+          assertTrue(call.halfCloseCalls == 0)
+        }
+      } ::
+      test("prefers the listener result when sending fails after the call has closed") {
+        val inner = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.FirstSend)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def sendMessage(message: String) = {
+            super.sendMessage(message)
+            throw Status.ABORTED.withDescription("send failed").asRuntimeException()
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .exit
+        } yield {
           assertErrorIs[Error.PermissionDenied](exit)
         }
       } ::
@@ -560,6 +580,39 @@ object ClientCallsTest extends ZIOSpecDefault {
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=a")) &&
           assertTrue(call.sent == List("a", "b"))
+        }
+      } ::
+      test("returns an early server error on start without requesting responses") {
+        val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream.never)
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(call.requests.isEmpty) &&
+          assertTrue(call.sent.isEmpty) &&
+          assertTrue(call.halfCloseCalls == 0)
+        }
+      } ::
+      test("prefers the listener result when sending fails after the call has closed") {
+        val inner = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.FirstSend)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def sendMessage(message: String) = {
+            super.sendMessage(message)
+            throw Status.ABORTED.withDescription("send failed").asRuntimeException()
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit)
         }
       } :: Nil
     },
