@@ -120,9 +120,14 @@ object RoutingTest extends ZIOSpecDefault {
         val project = template(variable("name", literal("projects"), single))
         assertTrue(extract(project, "projects/p/").isEmpty)
       },
-      test("a variable must bind at least one segment") {
+      test("a variable must bind a non-empty value") {
         val trailing = template(variable("routing_id", multi), literal("foo"))
-        assertTrue(extract(trailing, "foo").isEmpty)
+        val prefixed = template(literal("projects"), variable("project", multi))
+        val whole = template(variable("name", multi))
+        assertTrue(extract(trailing, "foo").isEmpty) &&
+        assertTrue(extract(trailing, "/foo").isEmpty) &&
+        assertTrue(extract(prefixed, "projects/").isEmpty) &&
+        assertTrue(extract(whole, "").isEmpty)
       },
       test("a variable binds the segments before a following literal") {
         val trailing = template(variable("routing_id", multi), literal("foo"))
