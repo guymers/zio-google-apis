@@ -96,10 +96,10 @@ private[codegen] object CodecGenerator {
     val leaves = leavesOf(parameters, "value")
     val fragments = leaves.map((leaf, path) => leaf -> leafFragments(leaf, path)).toMap
     val default = construct(m, m.scalaPath, parameters, fragments(_).default)
-    // the codec reads and writes the deprecated fields as well
-    val deprecated = leaves.exists {
-      case (MessageMember.Field(field), _) => field.getOptions.getDeprecated
-      case (MessageMember.Oneof(_), _) => false
+    // the codec reads and writes deprecated messages, fields, oneof members, and referenced types
+    val deprecated = m.getOptions.getDeprecated || leaves.exists {
+      case (MessageMember.Field(field), _) => referencesDeprecated(field)
+      case (MessageMember.Oneof(oneof), _) => oneof.getFields.asScala.exists(referencesDeprecated)
     }
     val annotation = if (deprecated) "@_root_.scala.annotation.nowarn(\"cat=deprecation\")\n" else ""
     val declaration = s"given messageCodec: $MessageCodec[$scalaType] ="
@@ -639,6 +639,21 @@ private[codegen] object CodecGenerator {
   }
 
   private def isClosedEnum(f: Descriptors.FieldDescriptor) = f.getType == Type.ENUM && f.getEnumType.isClosed
+
+  private def referencesDeprecated(f: Descriptors.FieldDescriptor): Boolean = {
+    if (f.getOptions.getDeprecated) {
+      true
+    } else if (f.isMapField) {
+      val entry = f.getMessageType
+      referencesDeprecated(entry.findFieldByNumber(1)) || referencesDeprecated(entry.findFieldByNumber(2))
+    } else {
+      f.getType match {
+        case Type.MESSAGE => f.getMessageType.getOptions.getDeprecated
+        case Type.ENUM => f.getEnumType.getOptions.getDeprecated
+        case _ => false
+      }
+    }
+  }
 
   private def isPackable(f: Descriptors.FieldDescriptor) = f.getType match {
     case Type.STRING | Type.BYTES | Type.MESSAGE | Type.GROUP => false
