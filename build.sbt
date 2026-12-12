@@ -1,11 +1,11 @@
 // format: off
 
-val grpcVersion = "1.83.1"
-val googleCommonProtosVersion = "2.82.0"
-val googleOauth2HttpVersion = "1.58.0"
+val grpcVersion = "1.85.1"
+val googleCommonProtosVersion = "2.84.0"
+val googleOauth2HttpVersion = "1.60.0"
 val logbackVersion = "1.6.8"
-val nettyVersion = "4.2.21.Final"
-val protobufVersion = "4.36.2"
+val nettyVersion = "4.2.22.Final"
+val protobufVersion = "4.37.0"
 val zioVersion = "2.1.27"
 
 organization := "io.github.guymers"
@@ -108,10 +108,11 @@ lazy val benchmark = project.in(file("benchmark"))
   .settings(noPublishSettings)
   .settings(Seq(
     libraryDependencies ++= Seq(
-      "com.google.api-ads" % "google-ads-stubs-v26" % "48.2.0",
+      "com.google.api-ads" % "google-ads-stubs-v26" % "48.3.0",
+      "com.google.api.grpc" % "proto-google-cloud-spanner-v1" % "6.128.0",
     ),
   ))
-  .dependsOn(ads)
+  .dependsOn(ads, cloudSpanner, shared)
   .enablePlugins(JmhPlugin)
   .disablePlugins(MimaPlugin)
 
@@ -319,7 +320,7 @@ lazy val iam = project.in(file("deps/iam"))
   .settings(Seq(
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % zioVersion,
-      "com.google.api.grpc" % "proto-google-iam-v1" % "1.77.0" % ProtobufConfig.name,
+      "com.google.api.grpc" % "proto-google-iam-v1" % "1.79.0" % ProtobufConfig.name,
     ),
   ))
   .settings(compileExternalProtoFiles(_ / "google" / "iam"))
