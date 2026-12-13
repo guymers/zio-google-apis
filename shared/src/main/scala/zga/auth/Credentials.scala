@@ -30,7 +30,7 @@ object Credentials {
   }
 
   def parseServiceUri(authority: String, serviceName: String): Either[Status, URI] = {
-    // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L165
+    // https://github.com/grpc/grpc-java/blob/v1.85.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L165
     val uri =
       try Right(new URI("https", authority, s"/$serviceName", null, null))
       catch {
@@ -77,7 +77,7 @@ final class Credentials(credentials: GoogleAuthCredentials) {
     }
   }
 
-  // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L148
+  // https://github.com/grpc/grpc-java/blob/v1.85.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L148
   private def mapError(t: Throwable): Status = t match {
     case e: Retryable if e.isRetryable =>
       Status.UNAVAILABLE
@@ -89,7 +89,7 @@ final class Credentials(credentials: GoogleAuthCredentials) {
         .withCause(other)
   }
 
-  // https://github.com/grpc/grpc-java/blob/v1.83.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L195
+  // https://github.com/grpc/grpc-java/blob/v1.85.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L195
   private def toHeaders(metadata: java.util.Map[String, java.util.List[String]]): Metadata = {
     val headers = new Metadata()
     if (metadata != null) {

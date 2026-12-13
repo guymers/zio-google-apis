@@ -10,6 +10,7 @@ import io.grpc.Status
 import zio.Chunk
 
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStream
 import scala.util.Try
 
@@ -116,8 +117,8 @@ object MessageCodec {
   def marshaller[T](using codec: MessageCodec[T]): MethodDescriptor.Marshaller[T] = new MethodDescriptor.Marshaller[T] {
     override def stream(value: T) = new KnownLengthInputStream(codec.toByteArray(value))
 
-    // https://github.com/grpc/grpc-java/blob/v1.83.1/protobuf-lite/src/main/java/io/grpc/protobuf/lite/ProtoLiteUtils.java#L167
-    override def parse(stream: InputStream) = {
+    // https://github.com/grpc/grpc-java/blob/v1.85.1/protobuf-lite/src/main/java/io/grpc/protobuf/lite/ProtoLiteUtils.java#L167
+    override def parse(stream: InputStream) = try {
       val size = stream match {
         case _: KnownLength => stream.available()
         case _ => -1
@@ -129,13 +130,13 @@ object MessageCodec {
           CodedInputStream.newInstance(buffer, 0, size)
         } else CodedInputStream.newInstance(stream)
         input.setSizeLimit(Int.MaxValue)
-        try {
-          codec.parse(input)
-        } catch {
-          case e: InvalidProtocolBufferException =>
-            throw Status.INTERNAL.withDescription("Invalid protobuf byte sequence").withCause(e).asRuntimeException()
-        }
+        codec.parse(input)
       }
+    } catch {
+      case e: InvalidProtocolBufferException =>
+        throw Status.INTERNAL.withDescription("Invalid protobuf byte sequence").withCause(e).asRuntimeException()
+      case e: IOException =>
+        throw new RuntimeException(e)
     }
   }
 

@@ -44,6 +44,8 @@ import zio.test.assertTrue
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
@@ -817,6 +819,20 @@ object MessageCodecTest extends ZIOSpecDefault {
         val bytes = pb.Duration.newBuilder.setSeconds(Long.MaxValue).setNanos(1_000_000_000).build().toByteArray
         val result = Try(MessageCodec.marshaller[Duration].parse(new ByteArrayInputStream(bytes)))
         assertTrue(result.failed.toOption.collect { case e: StatusRuntimeException => e.getStatus.getCode }.contains(Status.Code.INTERNAL))
+      },
+      test("grpc marshaller wraps an IOException in a RuntimeException, as protobuf-java does") {
+        val cause = new IOException("read failed")
+        val unknownLength = new InputStream {
+          override def read() = throw cause
+        }
+        val knownLength = new InputStream with KnownLength {
+          override def available() = 4
+          override def read() = throw cause
+        }
+        val unknownResult = Try(MessageCodec.marshaller[Duration].parse(unknownLength)).failed.toOption
+        val knownResult = Try(MessageCodec.marshaller[Duration].parse(knownLength)).failed.toOption
+        assertTrue(unknownResult.collect { case e: RuntimeException => e.getCause }.exists(_ eq cause)) &&
+        assertTrue(knownResult.collect { case e: RuntimeException => e.getCause }.exists(_ eq cause))
       },
       test("safely parses a ByteString") {
         val value = Duration.ofSeconds(42L, 1L)
