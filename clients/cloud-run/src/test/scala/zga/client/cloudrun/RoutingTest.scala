@@ -1,7 +1,7 @@
 package zga.client.cloudrun
 
+import io.grpc.Metadata
 import zga.client.Routing
-import zga.client.SafeMetadata
 import zga.google.cloud.run.CreateJobRequest
 import zga.google.cloud.run.GetExecutionRequest
 import zga.google.cloud.run.GetJobRequest
@@ -100,31 +100,22 @@ object RoutingTest extends ZIOSpecDefault {
     suite("metadata")(
       test("sets x-goog-request-params") {
         val request = GetJobRequest(name = "projects/p/locations/l/jobs/j")
-        for {
-          headers <- SafeMetadata.make
-          _ <- Routing.setRequestParams(headers, request, JobsClient.Grpc.ROUTING_GET_JOB)
-          value <- headers.get(Routing.RequestParamsKey)
-        } yield assertTrue(value == Some("location=l"))
+        val headers = new Metadata
+        Routing.setRequestParams(headers, request, JobsClient.Grpc.ROUTING_GET_JOB)
+        assertTrue(Option(headers.get(Routing.RequestParamsKey)) == Some("location=l"))
       },
       test("does not overwrite an existing x-goog-request-params") {
         val request = GetJobRequest(name = "projects/p/locations/l/jobs/j")
-        for {
-          headers <- SafeMetadata.fromMetadata {
-            val metadata = new io.grpc.Metadata
-            metadata.put(Routing.RequestParamsKey, "custom=1")
-            metadata
-          }
-          _ <- Routing.setRequestParams(headers, request, JobsClient.Grpc.ROUTING_GET_JOB)
-          value <- headers.get(Routing.RequestParamsKey)
-        } yield assertTrue(value == Some("custom=1"))
+        val headers = new Metadata
+        headers.put(Routing.RequestParamsKey, "custom=1")
+        Routing.setRequestParams(headers, request, JobsClient.Grpc.ROUTING_GET_JOB)
+        assertTrue(Option(headers.get(Routing.RequestParamsKey)) == Some("custom=1"))
       },
       test("sets nothing when no parameter matches") {
         val request = GetJobRequest(name = "unmatched")
-        for {
-          headers <- SafeMetadata.make
-          _ <- Routing.setRequestParams(headers, request, JobsClient.Grpc.ROUTING_GET_JOB)
-          value <- headers.get(Routing.RequestParamsKey)
-        } yield assertTrue(value.isEmpty)
+        val headers = new Metadata
+        Routing.setRequestParams(headers, request, JobsClient.Grpc.ROUTING_GET_JOB)
+        assertTrue(Option(headers.get(Routing.RequestParamsKey)).isEmpty)
       },
     ),
   )

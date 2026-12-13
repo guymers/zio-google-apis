@@ -1,13 +1,8 @@
 package zga.client.storage.auth
 
 import com.google.auth.Credentials as GoogleAuthCredentials
-import io.grpc.Status
+import io.grpc.CallCredentials
 import zga.auth.Credentials
-import zga.client.SafeMetadata
-import zio.Trace
-import zio.ZIO
-
-import java.net.URI
 
 object StorageAuthentication {
 
@@ -31,7 +26,5 @@ object StorageAuthentication {
 
 final class StorageAuthentication(credentials: Credentials) {
 
-  private[client] def metadata(uri: URI)(using Trace): ZIO[Any, Status, SafeMetadata] = {
-    credentials.headers(uri).flatMap(SafeMetadata.fromMetadata(_))
-  }
+  private[client] def callCredentials: CallCredentials = credentials.callCredentials
 }

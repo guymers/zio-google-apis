@@ -1,6 +1,7 @@
 package zga.client
 
 import io.grpc.Deadline
+import io.grpc.Metadata
 import io.grpc.Status
 import zio.Chunk
 import zio.Exit
@@ -136,35 +137,20 @@ object RoutingTest extends ZIOSpecDefault {
     ),
     suite("request params metadata")(
       test("sets the header when it is absent") {
-        for {
-          headers <- SafeMetadata.make
-          _ <- Routing.setRequestParams(headers, Request("some/name"), nameParameter)
-          values = requestParams(headers)
-        } yield {
-          assertTrue(values == List("name=some%2Fname"))
-        }
+        val headers = new Metadata
+        Routing.setRequestParams(headers, Request("some/name"), nameParameter)
+        assertTrue(requestParams(headers) == List("name=some%2Fname"))
       },
       test("does not overwrite an existing header") {
-        for {
-          headers <- SafeMetadata.fromMetadata {
-            val metadata = new io.grpc.Metadata
-            metadata.put(Routing.RequestParamsKey, "custom=1")
-            metadata
-          }
-          _ <- Routing.setRequestParams(headers, Request("some/name"), nameParameter)
-          values = requestParams(headers)
-        } yield {
-          assertTrue(values == List("custom=1"))
-        }
+        val headers = new Metadata
+        headers.put(Routing.RequestParamsKey, "custom=1")
+        Routing.setRequestParams(headers, Request("some/name"), nameParameter)
+        assertTrue(requestParams(headers) == List("custom=1"))
       },
       test("sets nothing when the field is empty") {
-        for {
-          headers <- SafeMetadata.make
-          _ <- Routing.setRequestParams(headers, Request(""), nameParameter)
-          values = requestParams(headers)
-        } yield {
-          assertTrue(values.isEmpty)
-        }
+        val headers = new Metadata
+        Routing.setRequestParams(headers, Request(""), nameParameter)
+        assertTrue(requestParams(headers).isEmpty)
       },
       // AIP-4222: "if a given request has a parent field with a value e.g.
       // projects/100/subprojects/200/foo, patterns in both first and second
@@ -211,22 +197,17 @@ object RoutingTest extends ZIOSpecDefault {
             Some("parent=projects%2F1&billing_project=profiles%2F2"),
         )
       },
-      test("sets the header once when called concurrently") {
-        for {
-          headers <- SafeMetadata.make
-          _ <- ZIO.foreachParDiscard(1 to 100)(i => Routing.setRequestParams(headers, Request(s"name-$i"), nameParameter))
-          values = requestParams(headers)
-        } yield {
-          assertTrue(values.length == 1)
-        }
-      },
     ),
     suite("first request params metadata")(
       test("sets the header from the first request and keeps every request") {
         val requests = ZStream(Request("first"), Request("second")) ++ ZStream(Request("third"))
         for {
-          headers <- SafeMetadata.make
-          sent <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None).flatMap(_._2.runCollect))
+          result <- ZIO.scoped {
+            Routing.setFirstRequestParams(requests, nameParameter, None).flatMap { (headers, stream) =>
+              stream.runCollect.map(headers -> _)
+            }
+          }
+          (headers, sent) = result
           values = requestParams(headers)
         } yield {
           assertTrue(values == List("name=first")) &&
@@ -236,8 +217,12 @@ object RoutingTest extends ZIOSpecDefault {
       test("skips an empty first chunk") {
         val requests = ZStream.fromChunk(Chunk.empty[Request]) ++ ZStream(Request("first"))
         for {
-          headers <- SafeMetadata.make
-          sent <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None).flatMap(_._2.runCollect))
+          result <- ZIO.scoped {
+            Routing.setFirstRequestParams(requests, nameParameter, None).flatMap { (headers, stream) =>
+              stream.runCollect.map(headers -> _)
+            }
+          }
+          (headers, sent) = result
           values = requestParams(headers)
         } yield {
           assertTrue(values == List("name=first")) &&
@@ -246,8 +231,12 @@ object RoutingTest extends ZIOSpecDefault {
       },
       test("sets nothing when there are no requests") {
         for {
-          headers <- SafeMetadata.make
-          sent <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), ZStream.empty, nameParameter, None).flatMap(_._2.runCollect))
+          result <- ZIO.scoped {
+            Routing.setFirstRequestParams(ZStream.empty, nameParameter, None).flatMap { (headers, stream) =>
+              stream.runCollect.map(headers -> _)
+            }
+          }
+          (headers, sent) = result
           values = requestParams(headers)
         } yield {
           assertTrue(values.isEmpty) &&
@@ -258,8 +247,12 @@ object RoutingTest extends ZIOSpecDefault {
         for {
           pulled <- Ref.make(0)
           requests = ZStream(Request("first")).tap(_ => pulled.update(_ + 1))
-          headers <- SafeMetadata.make
-          count <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), requests, Nil, None) *> pulled.get)
+          result <- ZIO.scoped {
+            Routing.setFirstRequestParams(requests, Nil, None).flatMap { (headers, _) =>
+              pulled.get.map(headers -> _)
+            }
+          }
+          (headers, count) = result
           values = requestParams(headers)
         } yield {
           assertTrue(count == 0) &&
@@ -270,51 +263,47 @@ object RoutingTest extends ZIOSpecDefault {
         for {
           pulled <- Ref.make(0)
           requests = ZStream(Request("first"), Request("second")).rechunk(1).tap(_ => pulled.update(_ + 1))
-          headers <- SafeMetadata.make
-          count <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None) *> pulled.get)
+          count <- ZIO.scoped(Routing.setFirstRequestParams(requests, nameParameter, None) *> pulled.get)
         } yield {
           assertTrue(count == 1)
         }
       },
       test("fails when pulling the first request fails") {
         for {
-          headers <- SafeMetadata.make
-          result <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), ZStream.fail(Status.INTERNAL), nameParameter, None)).either
+          result <- ZIO.scoped(Routing.setFirstRequestParams(ZStream.fail(Status.INTERNAL), nameParameter, None)).either
         } yield {
           assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.INTERNAL))
         }
       },
       test("fails when the first request does not arrive before the deadline, measured in real time") {
+        val deadline = Some(Deadline.after(100, TimeUnit.MILLISECONDS))
         for {
-          headers <- SafeMetadata.make
-          deadline = Some(Deadline.after(100, TimeUnit.MILLISECONDS))
-          result <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), ZStream.never, nameParameter, deadline)).either
+          result <- ZIO.scoped(Routing.setFirstRequestParams(ZStream.never, nameParameter, deadline)).either
         } yield {
           assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED))
         }
       },
-      test("fails without pulling requests or fetching headers when the deadline has already expired") {
+      test("fails without pulling requests when the deadline has already expired") {
         for {
           pulled <- Ref.make(false)
-          fetched <- Ref.make(false)
-          headers <- SafeMetadata.make
           requests = ZStream(Request("first")).tap(_ => pulled.set(true))
-          fetch = fetched.set(true).as(headers)
           deadline = Some(Deadline.after(-1, TimeUnit.MILLISECONDS))
-          result <- ZIO.scoped(Routing.setFirstRequestParams(fetch, requests, nameParameter, deadline)).either
+          result <- ZIO.scoped(Routing.setFirstRequestParams(requests, nameParameter, deadline)).either
           wasPulled <- pulled.get
-          wasFetched <- fetched.get
         } yield {
           assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
-          assertTrue(!wasPulled) &&
-          assertTrue(!wasFetched)
+          assertTrue(!wasPulled)
         }
       },
       test("sets the header when the first request arrives before the deadline") {
+        val deadline = Some(Deadline.after(1, TimeUnit.MINUTES))
         for {
-          headers <- SafeMetadata.make
-          deadline = Some(Deadline.after(1, TimeUnit.MINUTES))
-          sent <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), ZStream(Request("first")), nameParameter, deadline).flatMap(_._2.runCollect))
+          result <- ZIO.scoped {
+            Routing.setFirstRequestParams(ZStream(Request("first")), nameParameter, deadline).flatMap { (headers, stream) =>
+              stream.runCollect.map(headers -> _)
+            }
+          }
+          (headers, sent) = result
           values = requestParams(headers)
         } yield {
           assertTrue(values == List("name=first")) &&
@@ -322,51 +311,37 @@ object RoutingTest extends ZIOSpecDefault {
         }
       },
       test("does not wait out the deadline once the first request arrives in an uninterruptible region") {
+        val deadline = Some(Deadline.after(1, TimeUnit.MINUTES))
         for {
-          headers <- SafeMetadata.make
-          deadline = Some(Deadline.after(1, TimeUnit.MINUTES))
           exit <- runUninterruptible {
-            ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), ZStream(Request("first")), nameParameter, deadline).flatMap(_._2.runCollect))
+            ZIO.scoped {
+              Routing.setFirstRequestParams(ZStream(Request("first")), nameParameter, deadline).flatMap { (headers, stream) =>
+                stream.runCollect.map(requestParams(headers) -> _)
+              }
+            }
           }
-          values = requestParams(headers)
         } yield {
-          assertTrue(exit == Exit.succeed(Chunk(Request("first")))) &&
-          assertTrue(values == List("name=first"))
+          assertTrue(exit == Exit.succeed(List("name=first") -> Chunk(Request("first"))))
         }
       },
       test("does not interrupt pulling the first request when the deadline passes in an uninterruptible region") {
         for {
           arrived <- Ref.make(false)
           requests = ZStream.fromZIO(ZIO.sleep(500.millis) *> arrived.set(true).as(Request("first")))
-          headers <- SafeMetadata.make
           deadline = Some(Deadline.after(100, TimeUnit.MILLISECONDS))
-          exit <- runUninterruptible(ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, deadline)))
+          exit <- runUninterruptible(ZIO.scoped(Routing.setFirstRequestParams(requests, nameParameter, deadline)))
           requestArrived <- arrived.get
         } yield {
           assertTrue(exit.causeOption.flatMap(_.failureOption).map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
           assertTrue(requestArrived)
         }
       },
-      test("fetches the headers after the first request arrives") {
-        for {
-          pulled <- Ref.make(0)
-          requests = ZStream(Request("first")).tap(_ => pulled.update(_ + 1))
-          headers <- SafeMetadata.make
-          fetchedAfter <- Ref.make(-1)
-          fetch = pulled.get.flatMap(fetchedAfter.set) *> ZIO.succeed(headers)
-          _ <- ZIO.scoped(Routing.setFirstRequestParams(fetch, requests, nameParameter, None))
-          count <- fetchedAfter.get
-        } yield {
-          assertTrue(count == 1)
-        }
-      },
       test("releases the requests when they end, before the scope closes") {
         for {
           released <- Ref.make(false)
           requests = ZStream(Request("first"), Request("second")).ensuring(released.set(true))
-          headers <- SafeMetadata.make
           releasedBeforeClose <- ZIO.scoped(
-            Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None).flatMap(_._2.runDrain) *>
+            Routing.setFirstRequestParams(requests, nameParameter, None).flatMap(_._2.runDrain) *>
               released.get,
           )
         } yield {
@@ -377,8 +352,7 @@ object RoutingTest extends ZIOSpecDefault {
         for {
           released <- Ref.make(false)
           requests = ZStream(Request("first"), Request("second")).ensuring(released.set(true))
-          headers <- SafeMetadata.make
-          _ <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None))
+          _ <- ZIO.scoped(Routing.setFirstRequestParams(requests, nameParameter, None))
           releasedAfterClose <- released.get
         } yield {
           assertTrue(releasedAfterClose)
@@ -388,8 +362,7 @@ object RoutingTest extends ZIOSpecDefault {
         for {
           released <- Promise.make[Nothing, Exit[Any, Any]]
           requests = releasedWith(released, ZStream(Request("first")) ++ ZStream.fail(Status.ABORTED))
-          headers <- SafeMetadata.make
-          _ <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None).flatMap(_._2.runDrain)).exit
+          _ <- ZIO.scoped(Routing.setFirstRequestParams(requests, nameParameter, None).flatMap(_._2.runDrain)).exit
           exit <- released.await
         } yield {
           assertTrue(exit.causeOption.flatMap(_.failureOption).contains(Status.ABORTED))
@@ -399,9 +372,8 @@ object RoutingTest extends ZIOSpecDefault {
         for {
           released <- Promise.make[Nothing, Exit[Any, Any]]
           requests = releasedWith(released, ZStream(Request("first"), Request("second")))
-          headers <- SafeMetadata.make
           _ <- ZIO.scoped {
-            Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None).flatMap(_._2.runForeach(_ => ZIO.fail(Status.INTERNAL)))
+            Routing.setFirstRequestParams(requests, nameParameter, None).flatMap(_._2.runForeach(_ => ZIO.fail(Status.INTERNAL)))
           }.exit
           exit <- released.await
         } yield {
@@ -412,10 +384,9 @@ object RoutingTest extends ZIOSpecDefault {
         for {
           released <- Promise.make[Nothing, Exit[Any, Any]]
           requests = releasedWith(released, ZStream(Request("first"), Request("second")))
-          headers <- SafeMetadata.make
           running <- Promise.make[Nothing, Unit]
           fiber <- ZIO.scoped {
-            Routing.setFirstRequestParams(ZIO.succeed(headers), requests, nameParameter, None).flatMap(_._2.runForeach(_ => running.succeed(()) *> ZIO.never))
+            Routing.setFirstRequestParams(requests, nameParameter, None).flatMap(_._2.runForeach(_ => running.succeed(()) *> ZIO.never))
           }.fork
           _ <- running.await
           _ <- fiber.interrupt
@@ -432,7 +403,7 @@ object RoutingTest extends ZIOSpecDefault {
     ZStream.acquireReleaseExitWith(ZIO.unit)((_, exit) => released.succeed(exit)) *> requests
   }
 
-  private def requestParams(headers: SafeMetadata) = {
-    Option(headers.metadata.getAll(Routing.RequestParamsKey)).fold(List.empty[String])(_.asScala.toList)
+  private def requestParams(headers: Metadata) = {
+    Option(headers.getAll(Routing.RequestParamsKey)).fold(List.empty[String])(_.asScala.toList)
   }
 }
