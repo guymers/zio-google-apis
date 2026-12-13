@@ -25,7 +25,7 @@ sealed abstract class Error(val code: Status.Code) {
 
 /**
  * @see
- *   [[https://github.com/grpc/grpc/blob/v1.83.1/doc/statuscodes.md Status Codes]]
+ *   [[https://github.com/grpc/grpc/blob/v1.85.1/doc/statuscodes.md Status Codes]]
  */
 object Error {
 
