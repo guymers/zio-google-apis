@@ -186,10 +186,13 @@ def client(name: String, classPrefix: String, pkgName: String, extraOptions: Map
       ProtobufConfig / protobufSources := Def.uncached {
         val sources = (ProtobufConfig / protobufSources).value
         val dest = target.value / "protobuf_unsymlink"
-        val dirs = (ProtobufConfig / sourceDirectories).value
+        val dirPaths = (ProtobufConfig / sourceDirectories).value.map(_.toPath.normalize)
         val files = sources.flatMap { f =>
-          dirs
-            .map(dir => dir.toPath.relativize(f.toPath)).sortBy(_.toString).headOption
+          val path = f.toPath.normalize
+          dirPaths
+            .filter(path.startsWith)
+            .map(_.relativize(path))
+            .minByOption(_.getNameCount)
             .map(d => (f, dest.toPath.resolve(d).toFile))
         }
         IO.delete(dest)
