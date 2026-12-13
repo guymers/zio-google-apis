@@ -286,13 +286,15 @@ private[codegen] object CodecGenerator {
       }
       val touchMethods = groups.map { group =>
         val copies = group.leaves.map(leaf => (leaf, fragments(leaf))).collect {
-          case (leaf, l) if l.copiesValue => s"${l.variable} = previous.${Utils.escapeScalaKeyword(leaf.scalaName)}"
+          case (leaf, l) if l.copiesValue => s"  ${l.variable} = previous.${Utils.escapeScalaKeyword(leaf.scalaName)}"
         }
+        val body = List(
+          Some(s"  _touched_${group.name} = true"),
+          group.parent.map(parent => s"  _touch_$parent()"),
+          Option.when(copies.nonEmpty)(s"  val previous = ${group.path}"),
+        ).flatten ++ copies
         s"""private def _touch_${group.name}(): _root_.scala.Unit = if (!_touched_${group.name}) {
-          |  _touched_${group.name} = true
-          |${group.parent.fold("")(parent => s"_touch_$parent()")}
-          |  val previous = ${group.path}
-          |${copies.mkString("\n")}
+          |${body.mkString("\n")}
           |}""".stripMargin
       }
       // named after the message, as a nested type of the companion may start with an underscore too
