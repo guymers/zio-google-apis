@@ -30,8 +30,6 @@ import java.util.concurrent.atomic.AtomicReference
 object ClientCallsTest extends ZIOSpecDefault {
   import zga.client.FakeClientCall.RespondOn
 
-  private val headerKey = Metadata.Key.of("test-header", Metadata.ASCII_STRING_MARSHALLER)
-
   private val nameRouting = List(Routing.Parameter[String](request => List("name" -> request)))
 
   override val spec = suite("ClientCalls")(
@@ -72,22 +70,18 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("returns the response of a successful call") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
-          headers <- SafeMetadata.make
-          _ <- headers.put(headerKey, "value")
-          response <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+          response <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, Nil, "request")
         } yield {
           assertTrue(response == "response") &&
           assertTrue(call.sent == List("request")) &&
           assertTrue(call.requests == List(2)) &&
-          assertTrue(call.halfCloseCalls == 1) &&
-          assertTrue(call.startHeaders.exists(_.get(headerKey) == "value"))
+          assertTrue(call.halfCloseCalls == 1)
         }
       } ::
       test("fails and cancels the call when more than one response is received") {
         val call = new FakeClientCall[String, String](List("first", "second", "third"))
         for {
-          headers <- SafeMetadata.make
-          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, Nil, "request").exit
         } yield {
           assertErrorIs[Error.Internal](exit) &&
           assertTrue(call.cancelled == List("ZIO Failure"))
@@ -96,8 +90,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("returns a protocol error received while sending the request") {
         val call = new FakeClientCall[String, String](List("first", "second"), respondOn = RespondOn.FirstSend)
         for {
-          headers <- SafeMetadata.make
-          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, Nil, "request").exit
         } yield {
           assertErrorIs[Error.Internal](exit) &&
           assertTrue(call.sent == List("request")) &&
@@ -107,8 +100,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("returns an early server error on start without sending the request") {
         val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
         for {
-          headers <- SafeMetadata.make
-          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, Nil, "request").exit
         } yield {
           assertErrorIs[Error.PermissionDenied](exit) &&
           assertTrue(call.sent.isEmpty) &&
@@ -121,8 +113,7 @@ object ClientCallsTest extends ZIOSpecDefault {
           override def sendMessage(message: String) = throw Status.ABORTED.withDescription("send failed").asRuntimeException()
         }
         for {
-          headers <- SafeMetadata.make
-          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, Nil, "request").exit
         } yield {
           assertErrorIs[Error.Aborted](exit) &&
           assertTrue(inner.cancelled == List("ZIO Failure"))
@@ -137,8 +128,7 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
-          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request").exit
+          exit <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, Nil, "request").exit
         } yield {
           assertErrorIs[Error.PermissionDenied](exit)
         }
@@ -146,8 +136,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("sets the routing header from the request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
-          headers <- SafeMetadata.make
-          _ <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, "request")
+          _ <- ClientCalls.unary(channel(call), method, CallOptions.DEFAULT, nameRouting, "request")
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=request"))
         }
@@ -155,10 +144,9 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("waits for the call to close when interrupted in an uninterruptible region") {
         val call = new ManualClientCall[String, String]
         for {
-          headers <- SafeMetadata.make
           received <- Promise.make[Nothing, String]
           fiber <- ClientCalls
-            .unary(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .unary(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .flatMap(received.succeed)
             .uninterruptible
             .fork
@@ -188,9 +176,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("waits for the call to be ready before sending") {
         val call = new FakeClientCall[String, String](List("response"), initiallyReady = false)
         for {
-          headers <- SafeMetadata.make
           fiber <- ClientCalls
-            .clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a", "b"))
+            .clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, ZStream("a", "b"))
             .fork
           _ <- ZIO.yieldNow.repeatUntil(_ => call.readyChecks > 0)
           sentBeforeReady = call.sent
@@ -206,9 +193,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("returns an early server error without waiting for the requests to end") {
         val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream.never)
+            .clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, ZStream.never)
             .exit
         } yield {
           assertErrorIs[Error.PermissionDenied](exit) &&
@@ -226,9 +212,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, ZStream("a"))
             .exit
         } yield {
           assertErrorIs[Error.PermissionDenied](exit)
@@ -239,9 +224,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         for {
           released <- Promise.make[Nothing, Unit]
           req = ZStream("a", "b").ensuring(released.succeed(()))
-          headers <- SafeMetadata.make
           exit <- runUninterruptible {
-            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, req)
+            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, nameRouting, req)
           }
           requestsReleased <- released.isDone
         } yield {
@@ -255,10 +239,9 @@ object ClientCallsTest extends ZIOSpecDefault {
         for {
           pulled <- Promise.make[Nothing, Unit]
           req = ZStream("a") ++ ZStream.fromZIO(pulled.succeed(()).as("b"))
-          headers <- SafeMetadata.make
           // uninterruptible, so that sending has finished when the call returns
           exit <- runUninterruptible {
-            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, req)
+            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, req)
           }
           requestPulled <- pulled.isDone
         } yield {
@@ -271,9 +254,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         // the server does not close the call, as the third response is never requested
         val call = new FakeClientCall[String, String](List("first", "second", "third"), respondOn = RespondOn.Start)
         for {
-          headers <- SafeMetadata.make
           exit <- runUninterruptible {
-            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream.iterate(0)(_ + 1).map(_.toString))
+            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, ZStream.iterate(0)(_ + 1).map(_.toString))
           }
         } yield {
           assertErrorIs[Error.Internal](exit) &&
@@ -284,8 +266,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("returns a protocol error received while sending a request") {
         val call = new FakeClientCall[String, String](List("first", "second"), respondOn = RespondOn.FirstSend)
         for {
-          headers <- SafeMetadata.make
-          exit <- ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a", "b")).exit
+          exit <- ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, ZStream("a", "b")).exit
         } yield {
           assertErrorIs[Error.Internal](exit) &&
           assertTrue(call.sent == List("a")) &&
@@ -296,9 +277,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         val call = new FakeClientCall[String, String](List("response"))
         val req: ZStream[Any, Status, String] = ZStream.fail(Status.ABORTED.withDescription("request stream failed"))
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, req)
+            .clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, req)
             .exit
         } yield {
           assertErrorIs[Error.Aborted](exit)
@@ -308,9 +288,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         val call = new FakeClientCall[String, String](List("response"))
         val req: ZStream[Any, Status, String] = ZStream.fail(Status.ABORTED.withDescription("request stream failed"))
         for {
-          headers <- SafeMetadata.make
           exit <- runUninterruptible {
-            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, req)
+            ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, Nil, req)
           }
         } yield {
           assertErrorIs[Error.Aborted](exit)
@@ -319,8 +298,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("sets the routing header from the first request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
-          headers <- SafeMetadata.make
-          _ <- ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, ZStream("a", "b"))
+          _ <- ClientCalls.clientStreaming(channel(call), method, CallOptions.DEFAULT, nameRouting, ZStream("a", "b"))
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=a")) &&
           assertTrue(call.sent == List("a", "b"))
@@ -330,9 +308,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         val call = new FakeClientCall[String, String](List("response"))
         val options = CallOptions.DEFAULT.withDeadline(Deadline.after(100, TimeUnit.MILLISECONDS))
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .clientStreaming(channel(call), method, options, ZIO.succeed(headers), nameRouting, ZStream.never)
+            .clientStreaming(channel(call), method, options, nameRouting, ZStream.never)
             .exit
         } yield {
           assertErrorIs[Error.DeadlineExceeded](exit) &&
@@ -347,9 +324,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("drains every response of a successful call") {
         val call = new FakeClientCall[String, String](List("first", "second", "third"))
         for {
-          headers <- SafeMetadata.make
           values <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
         } yield {
           assertTrue(values == Chunk("first", "second", "third")) &&
@@ -363,9 +339,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("cancels the call when the responses are only partially consumed") {
         val call = new FakeClientCall[String, String](List("first", "second", "third"))
         for {
-          headers <- SafeMetadata.make
           values <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .take(1)
             .runCollect
         } yield {
@@ -376,9 +351,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("cancels with a failure message when the call fails") {
         val call = new FakeClientCall[String, String](Nil, Status.INTERNAL.withDescription("boom"))
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
             .exit
         } yield {
@@ -389,9 +363,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("returns an early server error on start without sending the request") {
         val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
             .exit
         } yield {
@@ -406,9 +379,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           override def sendMessage(message: String) = throw Status.ABORTED.withDescription("send failed").asRuntimeException()
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
             .exit
         } yield {
@@ -425,9 +397,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
             .exit
         } yield {
@@ -445,9 +416,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
             .exit
         } yield {
@@ -466,9 +436,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
             .exit
         } yield {
@@ -478,8 +447,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("sets the routing header from the request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
-          headers <- SafeMetadata.make
-          _ <- ClientCalls.serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, "request").runDrain
+          _ <- ClientCalls.serverStreaming(channel(call), method, CallOptions.DEFAULT, nameRouting, "request").runDrain
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=request"))
         }
@@ -487,10 +455,9 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("waits for the call to close when interrupted in an uninterruptible region") {
         val call = new ManualClientCall[String, String]
         for {
-          headers <- SafeMetadata.make
           received <- Promise.make[Nothing, Chunk[String]]
           fiber <- ClientCalls
-            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, Nil, "request")
             .runCollect
             .flatMap(received.succeed)
             .uninterruptible
@@ -520,9 +487,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("ends when the requests complete and the responses drain") {
         val call = new FakeClientCall[String, String](List("first", "second"))
         for {
-          headers <- SafeMetadata.make
           values <- ClientCalls
-            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a", "b"))
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, ZStream("a", "b"))
             .runCollect
         } yield {
           assertTrue(values == Chunk("first", "second")) &&
@@ -535,9 +501,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("ends when the server closes the call before the requests end") {
         val call = new FakeClientCall[String, String](List("first", "second"), respondOn = RespondOn.Start)
         for {
-          headers <- SafeMetadata.make
           values <- ClientCalls
-            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream.never)
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, ZStream.never)
             .runCollect
         } yield {
           assertTrue(values == Chunk("first", "second"))
@@ -548,9 +513,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         for {
           released <- Promise.make[Nothing, Unit]
           req = ZStream("a", "b").ensuring(released.succeed(()))
-          headers <- SafeMetadata.make
           exit <- runUninterruptible {
-            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, req).runCollect
+            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, nameRouting, req).runCollect
           }
           requestsReleased <- released.isDone
         } yield {
@@ -563,9 +527,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         val call = new FakeClientCall[String, String](Nil)
         val req: ZStream[Any, Status, String] = ZStream.fail(Status.ABORTED.withDescription("request stream failed"))
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, req)
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, req)
             .runCollect
             .exit
         } yield {
@@ -576,9 +539,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         val call = new FakeClientCall[String, String](Nil)
         val req: ZStream[Any, Status, String] = ZStream.fail(Status.ABORTED.withDescription("request stream failed"))
         for {
-          headers <- SafeMetadata.make
           exit <- runUninterruptible {
-            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, req).runCollect
+            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, req).runCollect
           }
         } yield {
           assertErrorIs[Error.Aborted](exit)
@@ -588,9 +550,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         val call = new FakeClientCall[String, String](List.tabulate(10)(i => s"response-$i"), respondOn = RespondOn.Start)
         val req = ZStream.iterate(0)(_ + 1).map(_.toString)
         for {
-          headers <- SafeMetadata.make
           exit <- runUninterruptible {
-            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, req).take(1).runCollect
+            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, req).take(1).runCollect
           }
         } yield {
           assertTrue(exit == Exit.succeed(Chunk("response-0"))) &&
@@ -602,9 +563,8 @@ object ClientCallsTest extends ZIOSpecDefault {
         for {
           pulled <- Promise.make[Nothing, Unit]
           req = ZStream.fromZIO(ZIO.sleep(300.millis) *> pulled.succeed(()).as("a"))
-          headers <- SafeMetadata.make
           exit <- runUninterruptible {
-            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, req).take(1).runCollect
+            ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, req).take(1).runCollect
           }
           requestPulled <- pulled.isDone
         } yield {
@@ -616,8 +576,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("sets the routing header from the first request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
-          headers <- SafeMetadata.make
-          _ <- ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, ZStream("a", "b")).runDrain
+          _ <- ClientCalls.bidirectional(channel(call), method, CallOptions.DEFAULT, nameRouting, ZStream("a", "b")).runDrain
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=a")) &&
           assertTrue(call.sent == List("a", "b"))
@@ -626,9 +585,8 @@ object ClientCallsTest extends ZIOSpecDefault {
       test("returns an early server error on start without requesting responses") {
         val call = new FakeClientCall[String, String](Nil, Status.PERMISSION_DENIED, respondOn = RespondOn.Start)
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream.never)
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, ZStream.never)
             .runCollect
             .exit
         } yield {
@@ -647,9 +605,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, ZStream("a"))
             .runCollect
             .exit
         } yield {
@@ -667,9 +624,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, ZStream("a"))
             .runCollect
             .exit
         } yield {
@@ -688,9 +644,8 @@ object ClientCallsTest extends ZIOSpecDefault {
           }
         }
         for {
-          headers <- SafeMetadata.make
           exit <- ClientCalls
-            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, Nil, ZStream("a"))
             .runCollect
             .exit
         } yield {
@@ -714,7 +669,7 @@ object ClientCallsTest extends ZIOSpecDefault {
       .setResponseMarshaller(marshaller)
       .build()
 
-  private def channel(call: ClientCall[?, ?]) = new ZChannel(new FakeManagedChannel(call), Nil)
+  private def channel(call: ClientCall[?, ?]) = new ZChannel(new FakeManagedChannel(call))
 
   private final class FakeManagedChannel(call: ClientCall[?, ?]) extends ManagedChannel {
     override def newCall[ReqT, RespT](method: MethodDescriptor[ReqT, RespT], options: CallOptions) = call.asInstanceOf[ClientCall[ReqT, RespT]]

@@ -1,14 +1,12 @@
 package zga.client.ads.auth
 
 import com.google.auth.Credentials as GoogleAuthCredentials
+import io.grpc.CallCredentials
+import io.grpc.CompositeCallCredentials
 import io.grpc.Metadata
-import io.grpc.Status
 import zga.auth.Credentials
-import zga.client.SafeMetadata
-import zio.Trace
-import zio.ZIO
 
-import java.net.URI
+import java.util.concurrent.Executor
 
 object AdsAuthentication {
 
@@ -35,15 +33,11 @@ object AdsAuthentication {
     loginCustomerId: Option[LoginCustomerId],
     linkedCustomerId: Option[LinkedCustomerId],
   ) {
-    def metadata = {
+    private[auth] def metadata = {
       val m = new Metadata
-      putInto(m)
+      loginCustomerId.foreach(id => m.put(Headers.LoginCustomerId, id.value))
+      linkedCustomerId.foreach(id => m.put(Headers.LinkedCustomerId, id.value))
       m
-    }
-
-    private[auth] def putInto(metadata: Metadata): Unit = {
-      loginCustomerId.foreach(id => metadata.put(Headers.LoginCustomerId, id.value))
-      linkedCustomerId.foreach(id => metadata.put(Headers.LinkedCustomerId, id.value))
     }
   }
 
@@ -62,11 +56,18 @@ object AdsAuthentication {
 
 final class AdsAuthentication(credentials: Credentials, headers: AdsAuthentication.Headers) {
 
-  private[client] def metadata(uri: URI)(using Trace): ZIO[Any, Status, SafeMetadata] = for {
-    metadata <- credentials.headers(uri)
-    _ = headers.putInto(metadata)
-    safe <- SafeMetadata.fromMetadata(metadata)
-  } yield safe
+  private[client] val callCredentials: CallCredentials = {
+    val extra = headers.metadata
+    if (extra.keys.isEmpty) {
+      credentials.callCredentials
+    } else {
+      new CompositeCallCredentials(credentials.callCredentials, staticHeaders(extra))
+    }
+  }
+
+  private def staticHeaders(extra: Metadata): CallCredentials = {
+    (_: CallCredentials.RequestInfo, _: Executor, applier: CallCredentials.MetadataApplier) => applier.apply(extra)
+  }
 
   def withLoginCustomerId(loginCustomerId: LoginCustomerId) = {
     new AdsAuthentication(credentials, headers.copy(loginCustomerId = Some(loginCustomerId)))

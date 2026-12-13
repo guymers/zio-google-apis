@@ -4,16 +4,30 @@ import com.google.auth.Credentials as GoogleAuthCredentials
 import com.google.auth.RequestMetadataCallback
 import com.google.auth.Retryable
 import com.google.auth.oauth2.GoogleCredentials
+import com.google.auth.oauth2.JwtCredentials
+import com.google.auth.oauth2.OAuth2Credentials
+import com.google.auth.oauth2.ServiceAccountJwtAccessCredentials
+import io.grpc.CallCredentials
+import io.grpc.CallOptions
+import io.grpc.CompositeCallCredentials
 import io.grpc.Metadata
+import io.grpc.SecurityLevel
 import io.grpc.Status
-import zio.Trace
 import zio.ZIO
 
 import java.net.URI
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.util.control.NonFatal
 
 object Credentials {
+
+  private final class CachedHeaders(
+    val metadata: java.util.Map[String, java.util.List[String]] | Null,
+    val headers: Metadata,
+  )
 
   def defaultGoogleCredentials: ZIO[Any, Throwable, GoogleCredentials] = ZIO.attemptBlocking {
     GoogleCredentials.getApplicationDefault()
@@ -29,7 +43,12 @@ object Credentials {
     new Credentials(cred)
   }
 
-  def parseServiceUri(authority: String, serviceName: String): Either[Status, URI] = {
+  def withCallCredentials(options: CallOptions, credentials: CallCredentials): CallOptions = {
+    val combined = Option(options.getCredentials).fold(credentials)(new CompositeCallCredentials(_, credentials))
+    options.withCallCredentials(combined)
+  }
+
+  private[auth] def parseServiceUri(authority: String, serviceName: String): Either[Status, URI] = {
     // https://github.com/grpc/grpc-java/blob/v1.85.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L165
     val uri =
       try Right(new URI("https", authority, s"/$serviceName", null, null))
@@ -49,29 +68,124 @@ object Credentials {
       }
     }
   }
-
-  def serviceUri(authority: String, serviceName: String)(using Trace): ZIO[Any, Status, URI] = {
-    ZIO.suspendSucceed(ZIO.fromEither(parseServiceUri(authority, serviceName)))
-  }
 }
 
 final class Credentials(credentials: GoogleAuthCredentials) {
 
-  def headers(uri: URI)(using Trace): ZIO[Any, Status, Metadata] = {
-    ZIO.blockingExecutor.flatMap { blockingExecutor =>
-      ZIO.async[Any, Status, Metadata] { cb =>
-        val callback = new RequestMetadataCallback {
-          override def onSuccess(metadata: java.util.Map[String, java.util.List[String]]) = {
-            cb(ZIO.attempt(toHeaders(metadata)).mapError(mapError))
-          }
-          override def onFailure(exception: Throwable) = {
-            cb(ZIO.fail(mapError(exception)))
+  // Bearer-token and JWT credentials must only be sent over encrypted channels
+  private val requirePrivacy = credentials match {
+    case _: OAuth2Credentials | _: ServiceAccountJwtAccessCredentials | _: JwtCredentials => true
+    case _ => false
+  }
+
+  private val serviceUris = new ConcurrentHashMap[String, ConcurrentHashMap[String, URI]]()
+  private val headersLock = new AnyRef
+  @volatile private var lastHeaders: Credentials.CachedHeaders | Null = null
+
+  // https://github.com/grpc/grpc-java/blob/v1.85.1/auth/src/main/java/io/grpc/auth/GoogleAuthLibraryCallCredentials.java#L98
+  val callCredentials: CallCredentials = new CallCredentials {
+    override def applyRequestMetadata(
+      requestInfo: CallCredentials.RequestInfo,
+      appExecutor: Executor,
+      applier: CallCredentials.MetadataApplier,
+    ) = {
+      val security = requestInfo.getSecurityLevel
+      if (requirePrivacy && security != SecurityLevel.PRIVACY_AND_INTEGRITY) {
+        val desc = s"Credentials require channel with PRIVACY_AND_INTEGRITY security level. Observed security level: $security"
+        applier.fail(Status.UNAUTHENTICATED.withDescription(desc))
+      } else {
+        val authority = requestInfo.getAuthority
+        val serviceName = requestInfo.getMethodDescriptor.getServiceName
+        if (authority == null) {
+          applier.fail(Status.UNAUTHENTICATED.withDescription("Missing authority for auth"))
+        } else if (serviceName == null) {
+          applier.fail(Status.UNAUTHENTICATED.withDescription("Missing service name for auth"))
+        } else {
+          serviceUri(authority, serviceName) match {
+            case Left(status) => applier.fail(status)
+            case Right(uri) => applyCredentials(uri, appExecutor, applier)
           }
         }
-        try {
-          credentials.getRequestMetadata(uri, blockingExecutor.asJava, callback)
-        } catch {
-          case NonFatal(t) => cb(ZIO.fail(mapError(t)))
+      }
+    }
+  }
+
+  private def applyCredentials(
+    uri: URI,
+    appExecutor: Executor,
+    applier: CallCredentials.MetadataApplier,
+  ): Unit = {
+    val completed = new AtomicBoolean(false)
+    val callback = new RequestMetadataCallback {
+      override def onSuccess(metadata: java.util.Map[String, java.util.List[String]]): Unit = {
+        val result =
+          try Right(cachedHeaders(metadata))
+          catch {
+            case NonFatal(t) => Left(mapError(t))
+          }
+        if (completed.compareAndSet(false, true)) {
+          result match {
+            case Right(headers) => applier.apply(headers)
+            case Left(status) => applier.fail(status)
+          }
+        }
+      }
+
+      override def onFailure(exception: Throwable): Unit = {
+        if (completed.compareAndSet(false, true)) {
+          applier.fail(mapError(exception))
+        }
+      }
+    }
+    try {
+      credentials.getRequestMetadata(uri, appExecutor, callback)
+    } catch {
+      case NonFatal(t) =>
+        if (completed.compareAndSet(false, true)) {
+          applier.fail(mapError(t))
+        } else {
+          throw t
+        }
+    }
+  }
+
+  private def serviceUri(authority: String, serviceName: String): Either[Status, URI] = {
+    val existingByService = serviceUris.get(authority)
+    val cached = if (existingByService != null) existingByService.get(serviceName) else null
+    if (cached != null) {
+      Right(cached)
+    } else {
+      Credentials.parseServiceUri(authority, serviceName).map { uri =>
+        val byService =
+          if (existingByService != null) existingByService
+          else {
+            val created = new ConcurrentHashMap[String, URI]()
+            val raced = serviceUris.putIfAbsent(authority, created)
+            if (raced != null) raced else created
+          }
+        val _ = byService.putIfAbsent(serviceName, uri)
+        uri
+      }
+    }
+  }
+
+  // Re-use the converted Metadata when GoogleAuthCredentials returns the same
+  // cached map instance, avoiding per-RPC header parsing and allocation. This
+  // assumes the credential returns an immutable map that is replaced on refresh
+  // (as OAuth2Credentials does), rather than mutating the same map in place.
+  private def cachedHeaders(metadata: java.util.Map[String, java.util.List[String]]): Metadata = {
+    val current = lastHeaders
+    if (current != null && (current.metadata eq metadata)) {
+      current.headers
+    } else {
+      headersLock.synchronized {
+        val updated = lastHeaders
+        if (updated != null && (updated.metadata eq metadata)) {
+          updated.headers
+        } else {
+          val headers = toHeaders(metadata)
+          lastHeaders = new Credentials.CachedHeaders(metadata, headers)
+          headers
         }
       }
     }

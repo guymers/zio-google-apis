@@ -59,12 +59,11 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         assertTrue(output.contains("_root_.zio.ZLayer[_root_.scala.Any, _root_.scala.Nothing, ")) &&
         assertTrue("(?<![.\\w])(Option|None|Any|Nothing|Int)(?!\\w)".r.findFirstIn(output).isEmpty)
       },
-      test("precomputes the service URI from the channel authority and service name") {
+      test("attaches call credentials to options once on client construction") {
         val output = ZioGrpcGenerator.printServiceFile(options, serviceDescriptor(method("GetThing")))
         assertTrue(
-          output.contains("""private val _serviceUri = _root_.zga.auth.Credentials.parseServiceUri(channel.channel.authority, "test.TestService")"""),
-        ) &&
-        assertTrue(output.contains("case _root_.scala.Right(uri) => auth.metadata(uri)"))
+          output.contains("private val _options = _root_.zga.auth.Credentials.withCallCredentials(options, auth.callCredentials)"),
+        )
       },
       test("omits the request parameter for unary and server-streaming methods with an empty input") {
         val file = serviceDescriptor(
@@ -74,9 +73,9 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         val output = ZioGrpcGenerator.printServiceFile(options, file)
         assertTrue(!output.contains("request:")) &&
         assertTrue(
-          output.contains("ClientCalls.unary(channel.channel, TestClient.Grpc.METHOD_GET_EMPTY, opts, _headers, _root_.scala.Nil, _root_.test.Empty)"),
+          output.contains("ClientCalls.unary(channel.channel, TestClient.Grpc.METHOD_GET_EMPTY, opts, _root_.scala.Nil, _root_.test.Empty)"),
         ) &&
-        assertTrue(output.contains("ClientCalls.serverStreaming(channel.channel, TestClient.Grpc.METHOD_STREAM_EMPTY, opts, _headers, _root_.scala.Nil, _root_.test.Empty)"))
+        assertTrue(output.contains("ClientCalls.serverStreaming(channel.channel, TestClient.Grpc.METHOD_STREAM_EMPTY, opts, _root_.scala.Nil, _root_.test.Empty)"))
       },
       test("keeps the request stream parameter for client-streaming and bidirectional methods with an empty input") {
         val file = serviceDescriptor(
@@ -87,9 +86,9 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         assertTrue(output.contains("def putEmpty[R](\n  request: _root_.zio.stream.ZStream[R, _root_.io.grpc.Status, _root_.test.Empty.type],")) &&
         assertTrue(output.contains("def syncEmpty[R](\n  request: _root_.zio.stream.ZStream[R, _root_.io.grpc.Status, _root_.test.Empty.type],")) &&
         assertTrue(
-          output.contains("ClientCalls.clientStreaming(channel.channel, TestClient.Grpc.METHOD_PUT_EMPTY, opts, _headers, _root_.scala.Nil, request)"),
+          output.contains("ClientCalls.clientStreaming(channel.channel, TestClient.Grpc.METHOD_PUT_EMPTY, opts, _root_.scala.Nil, request)"),
         ) &&
-        assertTrue(output.contains("ClientCalls.bidirectional(channel.channel, TestClient.Grpc.METHOD_SYNC_EMPTY, opts, _headers, _root_.scala.Nil, request)"))
+        assertTrue(output.contains("ClientCalls.bidirectional(channel.channel, TestClient.Grpc.METHOD_SYNC_EMPTY, opts, _root_.scala.Nil, request)"))
       },
       test("suspends deadline evaluation until the call runs") {
         val file = serviceDescriptor(
@@ -100,15 +99,15 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         )
         val output = ZioGrpcGenerator.printServiceFile(options, file)
         assertTrue(
-          output.contains("): _root_.zio.ZIO[_root_.scala.Any, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.ZIO.suspendSucceed {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"),
+          output.contains("): _root_.zio.ZIO[_root_.scala.Any, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.ZIO.suspendSucceed {\n  val opts = deadline.fold(_options)(d => _options.withDeadline(d))"),
         ) &&
         assertTrue(
-          output.contains("): _root_.zio.ZIO[R, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.ZIO.suspendSucceed {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"),
+          output.contains("): _root_.zio.ZIO[R, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.ZIO.suspendSucceed {\n  val opts = deadline.fold(_options)(d => _options.withDeadline(d))"),
         ) &&
         assertTrue(
-          output.contains("): _root_.zio.stream.ZStream[_root_.scala.Any, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.stream.ZStream.suspend {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"),
+          output.contains("): _root_.zio.stream.ZStream[_root_.scala.Any, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.stream.ZStream.suspend {\n  val opts = deadline.fold(_options)(d => _options.withDeadline(d))"),
         ) &&
-        assertTrue(output.contains("): _root_.zio.stream.ZStream[R, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.stream.ZStream.suspend {\n  val opts = deadline.fold(options)(d => options.withDeadline(d))"))
+        assertTrue(output.contains("): _root_.zio.stream.ZStream[R, _root_.zga.error.Error, _root_.test.Response.type] = _root_.zio.stream.ZStream.suspend {\n  val opts = deadline.fold(_options)(d => _options.withDeadline(d))"))
       },
     ),
     suite("name collisions")(
@@ -264,14 +263,14 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         val output = ZioGrpcGenerator.printServiceFile(options, file)
         assertTrue(
           output.contains(
-            "_root_.zga.client.ClientCalls.serverStreaming(channel.channel, TestClient.Grpc.METHOD_STREAM_THINGS, opts, _headers, TestClient.Grpc.ROUTING_STREAM_THINGS, request)",
+            "_root_.zga.client.ClientCalls.serverStreaming(channel.channel, TestClient.Grpc.METHOD_STREAM_THINGS, opts, TestClient.Grpc.ROUTING_STREAM_THINGS, request)",
           ),
         )
       },
       test("passes no routing to the call of a method without routing") {
         val output = ZioGrpcGenerator.printServiceFile(options, serviceDescriptor(method("GetThing")))
         assertTrue(
-          output.contains("_root_.zga.client.ClientCalls.unary(channel.channel, TestClient.Grpc.METHOD_GET_THING, opts, _headers, _root_.scala.Nil, request)"),
+          output.contains("_root_.zga.client.ClientCalls.unary(channel.channel, TestClient.Grpc.METHOD_GET_THING, opts, _root_.scala.Nil, request)"),
         )
       },
       test("escapes a control character in a template literal") {
@@ -293,7 +292,7 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         assertTrue(output.contains("request.item.flatMap")) &&
         assertTrue(
           output.contains(
-            "_root_.zga.client.ClientCalls.clientStreaming(channel.channel, TestClient.Grpc.METHOD_PUT_THINGS, opts, _headers, TestClient.Grpc.ROUTING_PUT_THINGS, request)",
+            "_root_.zga.client.ClientCalls.clientStreaming(channel.channel, TestClient.Grpc.METHOD_PUT_THINGS, opts, TestClient.Grpc.ROUTING_PUT_THINGS, request)",
           ),
         )
       },
@@ -302,7 +301,7 @@ object ZioGrpcGeneratorTest extends ZIOSpecDefault {
         val output = ZioGrpcGenerator.printServiceFile(withRouting("SyncThings", "name" -> None), file)
         assertTrue(
           output.contains(
-            "_root_.zga.client.ClientCalls.bidirectional(channel.channel, TestClient.Grpc.METHOD_SYNC_THINGS, opts, _headers, TestClient.Grpc.ROUTING_SYNC_THINGS, request)",
+            "_root_.zga.client.ClientCalls.bidirectional(channel.channel, TestClient.Grpc.METHOD_SYNC_THINGS, opts, TestClient.Grpc.ROUTING_SYNC_THINGS, request)",
           ),
         )
       },

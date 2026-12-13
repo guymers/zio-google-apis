@@ -14,18 +14,13 @@ import java.util.concurrent.TimeUnit
 
 class ZChannel(
   private[client] val channel: ManagedChannel,
-  interceptors: List[ZClientInterceptor],
 ) {
-  def newCall[Req, Res](
+  private[client] def newCall[Req, Res](
     methodDescriptor: MethodDescriptor[Req, Res],
     options: CallOptions,
   )(using Trace): ZIO[Any, Nothing, ZClientCall[Req, Res]] = ZIO.succeed {
-    interceptors.foldLeft[ZClientCall[Req, Res]](
-      ZClientCall(channel.newCall(methodDescriptor, options)),
-    )((call, interceptor) => interceptor.interceptCall(methodDescriptor, options, call))
+    new ZClientCall(channel.newCall(methodDescriptor, options))
   }
-
-  def authority: String = channel.authority()
 }
 
 object ZChannel {
@@ -38,20 +33,13 @@ object ZChannel {
 
   def create(
     builder: ManagedChannelBuilder[?],
-  )(using Trace): ZIO[Scope, Throwable, ZChannel] = {
-    createWithInterceptors(builder, Nil)
-  }
-
-  def createWithInterceptors(
-    builder: ManagedChannelBuilder[?],
-    interceptors: List[ZClientInterceptor],
   )(using Trace): ZIO[Scope, Throwable, ZChannel] = for {
     b <- ZChannel.setExecutors(builder)
     channel <- {
       val acquire = ZIO.attempt(b.build())
       ZIO.acquireRelease(acquire)(channel => shutdown(channel, DefaultShutdownAwait).ignore)
     }
-  } yield new ZChannel(channel, interceptors)
+  } yield new ZChannel(channel)
 
   def setExecutors(
     builder: ManagedChannelBuilder[?],

@@ -79,15 +79,10 @@ object ZioGrpcGenerator {
     validateMethodNames(service, methods)
 
     val implementations = methods.map(implementation(_, client, routingParameters)).mkString("\n")
-    val headersSupport =
+    val optionsSupport =
       if (methods.isEmpty) ""
       else
-        s"""  private val _serviceUri = _root_.zga.auth.Credentials.parseServiceUri(channel.channel.authority, ${Utils.escapeScalaString(service.getFullName)})
-          |
-          |  private def _headers(using $Trace) = _serviceUri match {
-          |    case _root_.scala.Right(uri) => auth.metadata(uri)
-          |    case _root_.scala.Left(status) => $ZIO.fail(status)
-          |  }
+        s"""  private val _options = _root_.zga.auth.Credentials.withCallCredentials(options, auth.callCredentials)
           |""".stripMargin
     val interfaces = methods.map(interface).mkString("\n")
     val grpcMembers = methods.flatMap(m => methodDescriptor(service, m) :: routingConstant(m, routingParameters).toList).mkString("\n\n")
@@ -99,7 +94,7 @@ object ZioGrpcGenerator {
       |  auth: $auth,
       |  options: $CallOptions
       |) extends $client {
-      |$headersSupport
+      |$optionsSupport
       |  def $WithAuth(auth: $auth): $client = {
       |    new ${client}Live(channel, auth, options)
       |  }
@@ -195,8 +190,8 @@ object ZioGrpcGenerator {
     val routing =
       if (routingParameters.get(method).isEmpty) "_root_.scala.Nil" else s"$clientName.Grpc.${routingConstantName(method)}"
     s"""${signature(method)} = $suspend {
-      |  val opts = deadline.fold(options)(d => options.withDeadline(d))
-      |  $call(channel.channel, $clientName.Grpc.${methodConstant(method)}, opts, _headers, $routing, $requestCallArg)
+      |  val opts = deadline.fold(_options)(d => _options.withDeadline(d))
+      |  $call(channel.channel, $clientName.Grpc.${methodConstant(method)}, opts, $routing, $requestCallArg)
       |}""".stripMargin
   }
 

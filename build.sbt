@@ -283,7 +283,7 @@ lazy val sharedIT = itProject("shared", directory = None)
       "io.grpc" % "grpc-netty" % grpcVersion,
     )
   ))
-  .dependsOn(shared)
+  .dependsOn(shared % "compile->compile;test->test")
 
 lazy val common = project.in(file("deps/common"))
   .settings(moduleName := "zga-common")

@@ -40,51 +40,46 @@ object Routing {
 
   /**
    * Adds the `x-goog-request-params` header to `headers`, unless it is already
-   * present. The check and the write are a single atomic operation.
+   * present.
    */
-  def setRequestParams[A](
-    headers: SafeMetadata,
+  private[client] def setRequestParams[A](
+    headers: Metadata,
     request: A,
     parameters: List[Parameter[A]],
-  )(using Trace): ZIO[Any, Nothing, Unit] = {
-    if (parameters.isEmpty) {
-      ZIO.unit
-    } else {
-      requestParams(request, parameters).fold(ZIO.unit) { value =>
-        headers.putIfAbsent(RequestParamsKey, value).unit
+  ): Unit = {
+    if (parameters.nonEmpty && headers.get(RequestParamsKey) == null) {
+      requestParams(request, parameters).foreach { value =>
+        headers.put(RequestParamsKey, value)
       }
     }
   }
 
   /**
-   * Fetches `headers` and adds the `x-goog-request-params` header to them from
-   * the first request of a client stream, unless it is already present.
+   * Creates call metadata and adds the `x-goog-request-params` header to it
+   * from the first request of a client stream.
    *
    * The header must be set before the gRPC call is made, so this waits for
-   * `requests` to emit its first request, and only then fetches `headers`, so
-   * that credentials are not held during the wait. gRPC cannot enforce
-   * `deadline` on a call that has not been made yet, so this wait enforces it
-   * instead, in real time as gRPC does: if the first request has not arrived by
-   * then, it fails with `DEADLINE_EXCEEDED`. In an uninterruptible region,
-   * `requests` is not interrupted, so once the deadline has passed it fails
-   * only when the first request arrives, or the requests end, and never if they
-   * wait forever.
+   * `requests` to emit its first request. gRPC cannot enforce `deadline` on a
+   * call that has not been made yet, so this wait enforces it instead, in real
+   * time as gRPC does: if the first request has not arrived by then, it fails
+   * with `DEADLINE_EXCEEDED`. In an uninterruptible region, `requests` is not
+   * interrupted, so once the deadline has passed it fails only when the first
+   * request arrives, or the requests end, and never if they wait forever.
    *
    * The returned stream matches `requests`. Its resources are released when it
    * ends, or when the enclosing scope closes if it is not run to the end.
    */
-  def setFirstRequestParams[R, A](
-    headers: ZIO[Any, Status, SafeMetadata],
+  private[client] def setFirstRequestParams[R, A](
     requests: ZStream[R, Status, A],
     parameters: List[Parameter[A]],
     deadline: Option[Deadline],
-  )(using Trace): ZIO[R & Scope, Status, (SafeMetadata, ZStream[R, Status, A])] = {
+  )(using Trace): ZIO[R & Scope, Status, (Metadata, ZStream[R, Status, A])] = {
     if (parameters.isEmpty) {
-      headers.map(_ -> requests)
+      ZIO.succeed(new Metadata -> requests)
     } else {
       ZIO.suspendSucceed {
         if (deadline.exists(_.isExpired)) {
-          ZIO.fail(FirstRequestDeadlineExceeded)
+          ZIO.fail(DeadlineAlreadyExceeded)
         } else {
           for {
             // a scope of its own, so that `requests` release when it ends rather than when the call ends
@@ -94,9 +89,9 @@ object Routing {
               case None => firstChunk(pull)
               case Some(d) => firstChunk(pull).raceFirst(deadlineExceeded(d))
             }
-            metadata <- headers
-            _ <- first.flatMap(_.headOption).fold(ZIO.unit)(setRequestParams(metadata, _, parameters))
           } yield {
+            val metadata = new Metadata
+            first.flatMap(_.headOption).foreach(setRequestParams(metadata, _, parameters))
             val stream = first match {
               case None => ZStream.empty
               case Some(chunk) => ZStream.fromChunk(chunk) ++ ZStream.repeatZIOChunkOption(pull)
@@ -114,6 +109,8 @@ object Routing {
       case other => ZIO.succeed(other)
     }
   }
+
+  private val DeadlineAlreadyExceeded = Status.DEADLINE_EXCEEDED.withDescription("deadline exceeded before the call started")
 
   private val FirstRequestDeadlineExceeded = Status.DEADLINE_EXCEEDED.withDescription("deadline exceeded waiting for the first request")
 

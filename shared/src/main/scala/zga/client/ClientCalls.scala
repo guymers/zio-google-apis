@@ -2,6 +2,7 @@ package zga.client
 
 import io.grpc.CallOptions
 import io.grpc.ClientCall
+import io.grpc.Metadata
 import io.grpc.MethodDescriptor
 import io.grpc.Status
 import zga.error.Error
@@ -59,13 +60,12 @@ object ClientCalls {
     channel: ZChannel,
     method: MethodDescriptor[Req, Res],
     options: CallOptions,
-    headers: ZIO[Any, Status, SafeMetadata],
     routing: List[Routing.Parameter[Req]],
     req: Req,
   )(using Trace): ZIO[Any, Error, Res] = ZIO.scoped[Any](for {
-    metadata <- headers.handleStatus
-    _ <- Routing.setRequestParams(metadata, req, routing)
     call <- newCall(channel, method, options)
+    metadata = new Metadata
+    _ = Routing.setRequestParams(metadata, req, routing)
     response <- singleRequestUnaryCall(call, metadata, req)
   } yield response)
 
@@ -73,15 +73,14 @@ object ClientCalls {
     channel: ZChannel,
     method: MethodDescriptor[Req, Res],
     options: CallOptions,
-    headers: ZIO[Any, Status, SafeMetadata],
     routing: List[Routing.Parameter[Req]],
     req: Req,
   )(using Trace): ZStream[Any, Error, Res] = {
-    val start = for {
-      metadata <- headers.handleStatus
-      _ <- Routing.setRequestParams(metadata, req, routing)
-      call <- newCall(channel, method, options)
-    } yield (metadata, call)
+    val start = newCall(channel, method, options).map { call =>
+      val metadata = new Metadata
+      Routing.setRequestParams(metadata, req, routing)
+      (metadata, call)
+    }
     ZStream.scoped[Any](start).flatMap { (metadata, call) =>
       singleRequestStreamingCall(call, metadata, req)
     }
@@ -91,11 +90,10 @@ object ClientCalls {
     channel: ZChannel,
     method: MethodDescriptor[Req, Res],
     options: CallOptions,
-    headers: ZIO[Any, Status, SafeMetadata],
     routing: List[Routing.Parameter[Req]],
     req: ZStream[R, Status, Req],
   )(using Trace): ZIO[R, Error, Res] = ZIO.scoped[R](for {
-    (metadata, requests) <- Routing.setFirstRequestParams(headers, req, routing, Option(options.getDeadline)).handleStatus
+    (metadata, requests) <- Routing.setFirstRequestParams(req, routing, Option(options.getDeadline)).handleStatus
     call <- newCall(channel, method, options)
     response <- streamingRequestUnaryCall(call, metadata, requests)
   } yield response)
@@ -104,12 +102,11 @@ object ClientCalls {
     channel: ZChannel,
     method: MethodDescriptor[Req, Res],
     options: CallOptions,
-    headers: ZIO[Any, Status, SafeMetadata],
     routing: List[Routing.Parameter[Req]],
     req: ZStream[R, Status, Req],
   )(using Trace): ZStream[R, Error, Res] = {
     val start = for {
-      (metadata, requests) <- Routing.setFirstRequestParams(headers, req, routing, Option(options.getDeadline)).handleStatus
+      (metadata, requests) <- Routing.setFirstRequestParams(req, routing, Option(options.getDeadline)).handleStatus
       call <- newCall(channel, method, options)
     } yield (metadata, requests, call)
     ZStream.scoped[R](start).flatMap { (metadata, requests, call) =>
@@ -122,7 +119,7 @@ object ClientCalls {
   private def sendOneRequest[Req, Res](
     call: ZClientCall[Req, Res],
     listener: ClientCall.Listener[Res],
-    headers: SafeMetadata,
+    headers: Metadata,
     responses: Int,
     req: Req,
     isStopped: => Boolean,
@@ -141,7 +138,7 @@ object ClientCalls {
   private def sendRequests[R, Req, Res](
     call: ZClientCall[Req, Res],
     listener: ClientCall.Listener[Res],
-    headers: SafeMetadata,
+    headers: Metadata,
     responses: Int,
     requests: ZStream[R, Status, Req],
   )(using Trace): ZIO[R, Status, Unit] = RequestSender.make(call).flatMap { sender =>
@@ -173,7 +170,7 @@ object ClientCalls {
 
   private def singleRequestUnaryCall[Req, Res](
     call: ZClientCall[Req, Res],
-    headers: SafeMetadata,
+    headers: Metadata,
     req: Req,
   )(using Trace): ZIO[Any, Error, Res] = UnaryClientCallListener.make[Res].flatMap { listener =>
     // request 2 so that a server that sends more than one response is
@@ -186,7 +183,7 @@ object ClientCalls {
 
   private def streamingRequestUnaryCall[R, Req, Res](
     call: ZClientCall[Req, Res],
-    headers: SafeMetadata,
+    headers: Metadata,
     requests: ZStream[R, Status, Req],
   )(using Trace): ZIO[R, Error, Res] = UnaryClientCallListener.make[Res].flatMap { listener =>
     // request 2 so that a server that sends more than one response is
@@ -203,7 +200,7 @@ object ClientCalls {
 
   private def singleRequestStreamingCall[Req, Res](
     call: ZClientCall[Req, Res],
-    headers: SafeMetadata,
+    headers: Metadata,
     req: Req,
   )(using Trace): ZStream[Any, Error, Res] = ZStream.unwrap(StreamingClientCallListener.make[Res].map { listener =>
     val send = sendOneRequest(call, listener, headers, 1, req, listener.isClosed).handleStatus.catchAll { err =>
@@ -214,7 +211,7 @@ object ClientCalls {
 
   private def streamingRequestStreamingCall[R, Req, Res](
     call: ZClientCall[Req, Res],
-    headers: SafeMetadata,
+    headers: Metadata,
     requests: ZStream[R, Status, Req],
   )(using Trace): ZStream[R, Error, Res] = ZStream.unwrap(StreamingClientCallListener.make[Res].map { listener =>
     val send = sendRequests(call, listener, headers, 1, requests).handleStatus.catchAll { err =>

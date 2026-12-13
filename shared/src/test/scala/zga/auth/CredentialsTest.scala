@@ -3,7 +3,18 @@ package zga.auth
 import com.google.auth.Credentials as GoogleAuthCredentials
 import com.google.auth.RequestMetadataCallback
 import com.google.auth.Retryable
+import com.google.auth.oauth2.AccessToken
+import com.google.auth.oauth2.GoogleCredentials
+import com.google.auth.oauth2.JwtClaims
+import com.google.auth.oauth2.JwtCredentials
+import com.google.auth.oauth2.OAuth2Credentials
+import com.google.auth.oauth2.ServiceAccountJwtAccessCredentials
+import io.grpc.Attributes
+import io.grpc.CallCredentials
+import io.grpc.CallOptions
 import io.grpc.Metadata
+import io.grpc.MethodDescriptor
+import io.grpc.SecurityLevel
 import io.grpc.Status
 import zio.ZIO
 import zio.durationInt
@@ -11,72 +22,112 @@ import zio.test.TestAspect
 import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.security.KeyPairGenerator
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 
 object CredentialsTest extends ZIOSpecDefault {
 
-  private val uri = URI.create("https://test.googleapis.com/test.Service")
-
   private val authorizationKey = Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER)
 
   private val traceKey = Metadata.Key.of("trace-bin", Metadata.BINARY_BYTE_MARSHALLER)
 
+  private val extraKey = Metadata.Key.of("x-extra", Metadata.ASCII_STRING_MARSHALLER)
+
   override val spec = suite("Credentials")(
     test("converts request metadata into headers") {
+      val credentials = new Credentials(googleCredentials { _ =>
+        Map(
+          "authorization" -> List("Bearer token"),
+          "trace-bin" -> List("aGVsbG8="),
+        )
+      })
       for {
-        _ <- ZIO.unit
-        credentials = new Credentials(googleCredentials { _ =>
-          Map(
-            "authorization" -> List("Bearer token"),
-            "trace-bin" -> List("aGVsbG8="),
-          )
-        })
-        headers <- credentials.headers(uri)
+        headers <- applyCredentials(credentials.callCredentials)
       } yield {
         assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer token")) &&
         assertTrue(Option(headers.get(traceKey)).map(new String(_, StandardCharsets.UTF_8)) == Some("hello"))
       }
     },
-    test("passes the service URI to the credentials") {
+    test("passes the service URI derived from authority and method to the credentials") {
+      val seen = new AtomicReference[URI]()
+      val credentials = new Credentials(googleCredentials { uri =>
+        seen.set(uri)
+        Map("authorization" -> List("Bearer token"))
+      })
       for {
-        _ <- ZIO.unit
-        seen = new AtomicReference[URI]()
-        credentials = new Credentials(googleCredentials { uri =>
-          seen.set(uri)
-          Map("authorization" -> List("Bearer token"))
-        })
-        _ <- credentials.headers(uri)
+        _ <- applyCredentials(credentials.callCredentials, authority = "run.googleapis.com:443", fullMethodName = "google.cloud.run.v2.Jobs/GetJob")
       } yield {
-        assertTrue(seen.get == uri)
+        assertTrue(seen.get == URI.create("https://run.googleapis.com/google.cloud.run.v2.Jobs"))
+      }
+    },
+    test("reuses converted metadata when credentials return the same cached map") {
+      val raw1 = Map("authorization" -> List("Bearer token-1").asJava).asJava
+      val raw2 = Map("authorization" -> List("Bearer token-2").asJava).asJava
+      val current = new AtomicReference(raw1)
+      val creds = new GoogleAuthCredentials {
+        override def getAuthenticationType = "test"
+        override def getRequestMetadata(uri: URI) = current.get()
+        override def hasRequestMetadata = true
+        override def hasRequestMetadataOnly = true
+        override def refresh() = ()
+      }
+      val credentials = new Credentials(creds)
+      for {
+        first <- applyCredentials(credentials.callCredentials)
+        second <- applyCredentials(credentials.callCredentials)
+        _ <- ZIO.succeed(current.set(raw2))
+        third <- applyCredentials(credentials.callCredentials)
+      } yield {
+        assertTrue(first eq second) &&
+        assertTrue(Option(first.get(authorizationKey)) == Some("Bearer token-1")) &&
+        assertTrue(third ne first) &&
+        assertTrue(Option(third.get(authorizationKey)) == Some("Bearer token-2"))
+      }
+    },
+    test("reuses empty metadata when credentials return null") {
+      val creds = new GoogleAuthCredentials {
+        override def getAuthenticationType = "test"
+        override def getRequestMetadata(uri: URI) = null
+        override def hasRequestMetadata = true
+        override def hasRequestMetadataOnly = true
+        override def refresh() = ()
+      }
+      val credentials = new Credentials(creds)
+      for {
+        first <- applyCredentials(credentials.callCredentials)
+        second <- applyCredentials(credentials.callCredentials)
+      } yield {
+        assertTrue(first eq second) &&
+        assertTrue(first.keys.isEmpty)
       }
     },
     test("maps a retryable exception to UNAVAILABLE") {
+      val credentials = new Credentials(googleCredentials(_ => throw new RetryableException))
       for {
-        _ <- ZIO.unit
-        credentials = new Credentials(googleCredentials(_ => throw new RetryableException))
-        result <- credentials.headers(uri).either
+        result <- applyCredentials(credentials.callCredentials).either
       } yield {
         assertTrue(statusCode(result) == Some(Status.Code.UNAVAILABLE))
       }
     },
     test("maps any other exception to UNAUTHENTICATED") {
+      val credentials = new Credentials(googleCredentials(_ => throw new RuntimeException))
       for {
-        _ <- ZIO.unit
-        credentials = new Credentials(googleCredentials(_ => throw new RuntimeException))
-        result <- credentials.headers(uri).either
+        result <- applyCredentials(credentials.callCredentials).either
       } yield {
         assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
       }
     },
     test("maps a header that cannot be represented to UNAUTHENTICATED") {
+      val credentials = new Credentials(googleCredentials(_ => Map("bad key" -> List("value"))))
       for {
-        _ <- ZIO.unit
-        credentials = new Credentials(googleCredentials(_ => Map("bad key" -> List("value"))))
-        result <- credentials.headers(uri).either
+        result <- applyCredentials(credentials.callCredentials).either
       } yield {
         assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
       }
@@ -97,10 +148,10 @@ object CredentialsTest extends ZIOSpecDefault {
       }
       val credentials = new Credentials(creds)
       for {
-        // reset the fiber's op counter so the scheduler does not yield before `headers`
+        // reset the fiber's op counter so the scheduler does not yield before applying credentials
         _ <- ZIO.yieldNow
         callerThread <- ZIO.succeed(Thread.currentThread())
-        headers <- credentials.headers(uri)
+        headers <- applyCredentials(credentials.callCredentials)
       } yield {
         assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer cached")) &&
         assertTrue(callbackThread.get() eq callerThread)
@@ -119,31 +170,198 @@ object CredentialsTest extends ZIOSpecDefault {
       }
       val credentials = new Credentials(creds)
       for {
-        result <- credentials.headers(uri).either
+        result <- applyCredentials(credentials.callCredentials).either
       } yield {
         assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
       }
     },
+    test("does not fail the applier twice when an inline callback throws after applying") {
+      val boom = new RuntimeException("after apply")
+      val raw = Map("authorization" -> List("Bearer cached").asJava).asJava
+      val creds = new GoogleAuthCredentials {
+        override def getAuthenticationType = "test"
+        override def getRequestMetadata(uri: URI) = throw new AssertionError("blocking path should not be used")
+        override def getRequestMetadata(uri: URI, executor: Executor, callback: RequestMetadataCallback): Unit = {
+          callback.onSuccess(raw)
+        }
+        override def hasRequestMetadata = true
+        override def hasRequestMetadataOnly = true
+        override def refresh() = ()
+      }
+      val credentials = new Credentials(creds)
+      val applyCount = new AtomicInteger(0)
+      val failCount = new AtomicInteger(0)
+      val info = requestInfo()
+      val applier = new CallCredentials.MetadataApplier {
+        override def apply(headers: Metadata) = {
+          val _ = applyCount.incrementAndGet()
+          throw boom
+        }
+        override def fail(status: Status) = {
+          val _ = failCount.incrementAndGet()
+        }
+      }
+      val caught =
+        try {
+          credentials.callCredentials.applyRequestMetadata(info, _.run(), applier)
+          None
+        } catch {
+          case t: RuntimeException => Some(t)
+        }
+      assertTrue(caught.contains(boom)) &&
+      assertTrue(applyCount.get() == 1) &&
+      assertTrue(failCount.get() == 0)
+    },
+    suite("requires PRIVACY_AND_INTEGRITY") {
+      val token = AccessToken.newBuilder().setTokenValue("secret-token").build()
+
+      def assertRequiresPrivacy(rawCreds: GoogleAuthCredentials) = {
+        val credentials = new Credentials(rawCreds)
+        for {
+          insecure <- applyCredentials(credentials.callCredentials, securityLevel = SecurityLevel.NONE).either
+          integrityOnly <- applyCredentials(credentials.callCredentials, securityLevel = SecurityLevel.INTEGRITY).either
+          secure <- applyCredentials(credentials.callCredentials, securityLevel = SecurityLevel.PRIVACY_AND_INTEGRITY)
+        } yield {
+          assertTrue(statusCode(insecure) == Some(Status.Code.UNAUTHENTICATED)) &&
+          assertTrue(statusCode(integrityOnly) == Some(Status.Code.UNAUTHENTICATED)) &&
+          assertTrue(Option(secure.get(authorizationKey)).exists(_.startsWith("Bearer ")))
+        }
+      }
+
+      test("for GoogleCredentials") {
+        assertRequiresPrivacy(GoogleCredentials.create(token))
+      } ::
+      test("for OAuth2Credentials") {
+        assertRequiresPrivacy(OAuth2Credentials.create(token))
+      } ::
+      test("for JWT credentials") {
+        val jwtClaims = JwtClaims.newBuilder()
+          .setIssuer("test@example.iam.gserviceaccount.com")
+          .setSubject("test@example.iam.gserviceaccount.com")
+          .setAudience("https://test.googleapis.com/test.Service")
+          .build()
+        val serviceAccountJwt = ServiceAccountJwtAccessCredentials.newBuilder()
+          .setClientEmail("test@example.iam.gserviceaccount.com")
+          .setPrivateKey(rsaPrivateKey)
+          .build()
+        val jwt = JwtCredentials.newBuilder()
+          .setPrivateKey(rsaPrivateKey)
+          .setJwtClaims(jwtClaims)
+          .build()
+        for {
+          serviceAccountResult <- assertRequiresPrivacy(serviceAccountJwt)
+          jwtResult <- assertRequiresPrivacy(jwt)
+        } yield {
+          serviceAccountResult && jwtResult
+        }
+      } :: Nil
+    },
+    test("fails with UNAUTHENTICATED when authority is missing") {
+      val credentials = new Credentials(googleCredentials(_ => Map("authorization" -> List("Bearer token"))))
+      for {
+        result <- applyCredentials(credentials.callCredentials, authority = null).either
+      } yield {
+        assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
+      }
+    },
+    test("fails with UNAUTHENTICATED when service name is missing") {
+      val credentials = new Credentials(googleCredentials(_ => Map("authorization" -> List("Bearer token"))))
+      for {
+        result <- applyCredentials(credentials.callCredentials, fullMethodName = "Method").either
+      } yield {
+        assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
+      }
+    },
+    test("fails with UNAUTHENTICATED for an invalid authority") {
+      val credentials = new Credentials(googleCredentials(_ => Map("authorization" -> List("Bearer token"))))
+      for {
+        result <- applyCredentials(credentials.callCredentials, authority = "[::1").either
+      } yield {
+        assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
+      }
+    },
+    test("withCallCredentials composes with credentials already on CallOptions") {
+      val first = new Metadata
+      first.put(extraKey, "first")
+      val second = new Metadata
+      second.put(authorizationKey, "Bearer second")
+      val options = Credentials.withCallCredentials(
+        CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(first)),
+        staticCallCredentials(second),
+      )
+      for {
+        headers <- applyCredentials(options.getCredentials)
+      } yield {
+        assertTrue(Option(headers.get(extraKey)) == Some("first")) &&
+        assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer second"))
+      }
+    },
     suite("service URI")(
       test("uses https and omits the default port") {
-        for {
-          serviceUri <- Credentials.serviceUri("run.googleapis.com:443", "google.cloud.run.v2.Jobs")
-        } yield {
-          assertTrue(serviceUri.toString == "https://run.googleapis.com/google.cloud.run.v2.Jobs")
-        }
+        assertTrue(
+          Credentials.parseServiceUri("run.googleapis.com:443", "google.cloud.run.v2.Jobs") ==
+            Right(URI.create("https://run.googleapis.com/google.cloud.run.v2.Jobs")),
+        )
       },
       test("keeps a non-default port") {
-        for {
-          serviceUri <- Credentials.serviceUri("localhost:8080", "test.Service")
-        } yield {
-          assertTrue(serviceUri.toString == "https://localhost:8080/test.Service")
-        }
+        assertTrue(
+          Credentials.parseServiceUri("localhost:8080", "test.Service") ==
+            Right(URI.create("https://localhost:8080/test.Service")),
+        )
       },
       test("parseServiceUri fails with UNAUTHENTICATED for an invalid authority") {
         assertTrue(statusCode(Credentials.parseServiceUri("[::1", "test.Service")) == Some(Status.Code.UNAUTHENTICATED))
       },
     ),
   ) @@ TestAspect.timeout(15.seconds)
+
+  private def staticCallCredentials(headers: Metadata): CallCredentials = {
+    (_: CallCredentials.RequestInfo, _: Executor, applier: CallCredentials.MetadataApplier) => applier.apply(headers)
+  }
+
+  private def requestInfo(
+    authority: String = "test.googleapis.com",
+    fullMethodName: String = "test.Service/Method",
+    securityLevel: SecurityLevel = SecurityLevel.PRIVACY_AND_INTEGRITY,
+  ) = new CallCredentials.RequestInfo {
+    override def getMethodDescriptor = methodDescriptor(fullMethodName)
+    override def getSecurityLevel = securityLevel
+    override def getAuthority = authority
+    override def getTransportAttrs = Attributes.EMPTY
+  }
+
+  private def applyCredentials(
+    callCredentials: CallCredentials,
+    authority: String = "test.googleapis.com",
+    fullMethodName: String = "test.Service/Method",
+    securityLevel: SecurityLevel = SecurityLevel.PRIVACY_AND_INTEGRITY,
+  ) = ZIO.async[Any, Status, Metadata] { cb =>
+    val info = requestInfo(authority = authority, fullMethodName = fullMethodName, securityLevel = securityLevel)
+    val applier = new CallCredentials.MetadataApplier {
+      override def apply(headers: Metadata) = cb(ZIO.succeed(headers))
+      override def fail(status: Status) = cb(ZIO.fail(status))
+    }
+    callCredentials.applyRequestMetadata(info, _.run(), applier)
+  }
+
+  private lazy val rsaPrivateKey = {
+    val generator = KeyPairGenerator.getInstance("RSA")
+    generator.initialize(2048)
+    generator.generateKeyPair().getPrivate
+  }
+
+  private lazy val marshaller = new MethodDescriptor.Marshaller[Unit] {
+    override def stream(value: Unit) = new ByteArrayInputStream(Array.emptyByteArray)
+    override def parse(stream: InputStream) = ()
+  }
+
+  private def methodDescriptor(fullMethodName: String) = MethodDescriptor
+    .newBuilder[Unit, Unit]()
+    .setType(MethodDescriptor.MethodType.UNARY)
+    .setFullMethodName(fullMethodName)
+    .setRequestMarshaller(marshaller)
+    .setResponseMarshaller(marshaller)
+    .build()
 
   private def googleCredentials(f: URI => Map[String, List[String]]) = new GoogleAuthCredentials {
     override def getAuthenticationType = "test"

@@ -21,8 +21,7 @@ object RequestSenderTest extends ZIOSpecDefault {
       val zcall = ZClientCall(call)
       for {
         sender <- RequestSender.make(zcall)
-        headers <- SafeMetadata.make
-        _ <- zcall.start(sender.listener(new ClientCall.Listener[String] {}), headers)
+        _ <- zcall.start(sender.listener(new ClientCall.Listener[String] {}), new Metadata)
         first <- sender.send("a").fork
         _ <- first.status.repeatUntil(_.isSuspended)
         _ <- first.interrupt
@@ -41,13 +40,12 @@ object RequestSenderTest extends ZIOSpecDefault {
       for {
         sender <- RequestSender.make(zcall)
         sentOnClose <- Promise.make[Status, Boolean]
-        headers <- SafeMetadata.make
         listener = new ClientCall.Listener[String] {
           override def onClose(status: Status, trailers: Metadata) = Unsafe.unsafe { unsafe ?=>
             val _ = Runtime.default.unsafe.run(sender.send("a").intoPromise(sentOnClose)).getOrThrowFiberFailure()
           }
         }
-        _ <- zcall.start(sender.listener(listener), headers)
+        _ <- zcall.start(sender.listener(listener), new Metadata)
         open <- sentOnClose.await
       } yield {
         assertTrue(!open) &&
@@ -59,14 +57,13 @@ object RequestSenderTest extends ZIOSpecDefault {
       for {
         entered <- Promise.make[Nothing, Unit]
         release <- Promise.make[Nothing, Unit]
-        zcall = new ZClientCall.ForwardingZClientCall[String, String](ZClientCall(call)) {
+        zcall = new ZClientCall[String, String](call) {
           override def sendMessage(message: String)(using Trace) =
             entered.succeed(()) *> release.await *> super.sendMessage(message)
         }
         sender <- RequestSender.make(zcall)
-        headers <- SafeMetadata.make
         listener = sender.listener(new ClientCall.Listener[String] {})
-        _ <- zcall.start(listener, headers)
+        _ <- zcall.start(listener, new Metadata)
         first <- sender.send("a").fork
         _ <- entered.await
         // the close races with the send that is already in flight
