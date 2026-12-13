@@ -434,6 +434,47 @@ object ClientCallsTest extends ZIOSpecDefault {
           assertErrorIs[Error.PermissionDenied](exit)
         }
       } ::
+      test("does not request another response once the call has closed") {
+        val inner = new FakeClientCall[String, String](List("first"), Status.PERMISSION_DENIED)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def request(numMessages: Int) = {
+            if (inner.requests.nonEmpty) {
+              throw Status.ABORTED.withDescription("request after close").asRuntimeException()
+            }
+            super.request(numMessages)
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(inner.requests == List(1))
+        }
+      } ::
+      test("prefers the listener result when requesting the next response fails after the call has closed") {
+        val inner = new FakeClientCall[String, String](List("first", "second"), Status.PERMISSION_DENIED)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def request(numMessages: Int) = {
+            super.request(numMessages)
+            if (inner.requests.length == 2) {
+              throw Status.ABORTED.withDescription("request failed").asRuntimeException()
+            }
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, "request")
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit)
+        }
+      } ::
       test("sets the routing header from the request") {
         val call = new FakeClientCall[String, String](List("response"))
         for {
@@ -603,6 +644,47 @@ object ClientCallsTest extends ZIOSpecDefault {
           override def sendMessage(message: String) = {
             super.sendMessage(message)
             throw Status.ABORTED.withDescription("send failed").asRuntimeException()
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit)
+        }
+      } ::
+      test("does not request another response once the call has closed") {
+        val inner = new FakeClientCall[String, String](List("first"), Status.PERMISSION_DENIED)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def request(numMessages: Int) = {
+            if (inner.requests.nonEmpty) {
+              throw Status.ABORTED.withDescription("request after close").asRuntimeException()
+            }
+            super.request(numMessages)
+          }
+        }
+        for {
+          headers <- SafeMetadata.make
+          exit <- ClientCalls
+            .bidirectional(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), Nil, ZStream("a"))
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.PermissionDenied](exit) &&
+          assertTrue(inner.requests == List(1))
+        }
+      } ::
+      test("prefers the listener result when requesting the next response fails after the call has closed") {
+        val inner = new FakeClientCall[String, String](List("first", "second"), Status.PERMISSION_DENIED)
+        val call = new ForwardingClientCall.SimpleForwardingClientCall[String, String](inner) {
+          override def request(numMessages: Int) = {
+            super.request(numMessages)
+            if (inner.requests.length == 2) {
+              throw Status.ABORTED.withDescription("request failed").asRuntimeException()
+            }
           }
         }
         for {
