@@ -6,6 +6,7 @@ import com.google.protobuf.Descriptors.FileDescriptor
 
 import scala.collection.immutable.ListMap
 import scala.jdk.CollectionConverters.*
+import scala.util.matching.Regex
 
 object Comments {
 
@@ -28,8 +29,14 @@ object Comments {
     locations(f).get(path).map(l => l.getLeadingComments + l.getTrailingComments).map(_.trim).filter(_.nonEmpty)
   }
 
+  // an odd number of backslashes before `u` starts a unicode escape in lexers that process them in comments
+  private val UnicodeEscape = """(?<!\\)((?:\\\\)*)\\u""".r
+
   def formatAsMultiLineComment(comment: String): String = {
-    val escaped = comment.replace("/*", "/\\*").replace("*/", "*\\/")
+    val escaped = UnicodeEscape
+      .replaceAllIn(comment, m => Regex.quoteReplacement(s"${m.group(1)}\\\\u"))
+      .replace("/*", "/\\*")
+      .replace("*/", "*\\/")
     val lines = escaped.split('\n').map(line => s" * $line")
     ("/*" +: lines :+ " */").mkString("\n")
   }
