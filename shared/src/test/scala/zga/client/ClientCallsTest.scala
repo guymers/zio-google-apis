@@ -152,6 +152,58 @@ object ClientCallsTest extends ZIOSpecDefault {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=request"))
         }
       } ::
+      test("fails with the deadline when fetching headers takes too long") {
+        val call = new FakeClientCall[String, String](List("response"))
+        val options = CallOptions.DEFAULT.withDeadline(Deadline.after(100, TimeUnit.MILLISECONDS))
+        for {
+          exit <- ClientCalls.unary(channel(call), method, options, ZIO.never, Nil, "request").exit
+        } yield {
+          assertErrorIs[Error.DeadlineExceeded](exit) &&
+          assertTrue(call.startHeaders.isEmpty) &&
+          assertTrue(call.cancelled.isEmpty)
+        }
+      } ::
+      test("fails with the deadline without fetching headers when the deadline has already expired") {
+        val call = new FakeClientCall[String, String](List("response"))
+        val options = CallOptions.DEFAULT.withDeadline(Deadline.after(-1, TimeUnit.MILLISECONDS))
+        for {
+          fetched <- Promise.make[Nothing, Unit]
+          headers = fetched.succeed(()) *> SafeMetadata.make
+          exit <- ClientCalls.unary(channel(call), method, options, headers, Nil, "request").exit
+          wasFetched <- fetched.isDone
+        } yield {
+          assertErrorIs[Error.DeadlineExceeded](exit) &&
+          assertTrue(!wasFetched) &&
+          assertTrue(call.startHeaders.isEmpty) &&
+          assertTrue(call.cancelled.isEmpty)
+        }
+      } ::
+      test("returns the response without waiting out the deadline when headers are fetched in time") {
+        val call = new FakeClientCall[String, String](List("response"))
+        val options = CallOptions.DEFAULT.withDeadline(Deadline.after(1, TimeUnit.MINUTES))
+        for {
+          headers <- SafeMetadata.make
+          response <- ClientCalls.unary(channel(call), method, options, ZIO.succeed(headers), Nil, "request")
+        } yield {
+          assertTrue(response == "response")
+        }
+      } ::
+      test("fails with the deadline when fetching headers takes too long in an uninterruptible region") {
+        val call = new FakeClientCall[String, String](List("response"))
+        val options = CallOptions.DEFAULT.withDeadline(Deadline.after(100, TimeUnit.MILLISECONDS))
+        for {
+          interrupted <- Promise.make[Nothing, Unit]
+          headers = ZIO.never.onInterrupt(interrupted.succeed(()))
+          exit <- runUninterruptible {
+            ClientCalls.unary(channel(call), method, options, headers, Nil, "request")
+          }
+          _ <- interrupted.await
+        } yield {
+          assertErrorIs[Error.DeadlineExceeded](exit) &&
+          assertTrue(call.startHeaders.isEmpty) &&
+          assertTrue(call.cancelled.isEmpty)
+        }
+      } ::
       test("waits for the call to close when interrupted in an uninterruptible region") {
         val call = new ManualClientCall[String, String]
         for {
@@ -339,6 +391,19 @@ object ClientCallsTest extends ZIOSpecDefault {
           assertTrue(call.startHeaders.isEmpty) &&
           assertTrue(call.cancelled.isEmpty)
         }
+      } ::
+      test("fails with the deadline when fetching headers takes too long") {
+        val call = new FakeClientCall[String, String](List("response"))
+        val options = CallOptions.DEFAULT.withDeadline(Deadline.after(100, TimeUnit.MILLISECONDS))
+        for {
+          exit <- ClientCalls
+            .clientStreaming(channel(call), method, options, ZIO.never, Nil, ZStream("a"))
+            .exit
+        } yield {
+          assertErrorIs[Error.DeadlineExceeded](exit) &&
+          assertTrue(call.startHeaders.isEmpty) &&
+          assertTrue(call.cancelled.isEmpty)
+        }
       } :: Nil
     },
     suite("server streaming") {
@@ -482,6 +547,20 @@ object ClientCallsTest extends ZIOSpecDefault {
           _ <- ClientCalls.serverStreaming(channel(call), method, CallOptions.DEFAULT, ZIO.succeed(headers), nameRouting, "request").runDrain
         } yield {
           assertTrue(call.startHeaders.exists(_.get(Routing.RequestParamsKey) == "name=request"))
+        }
+      } ::
+      test("fails with the deadline when fetching headers takes too long") {
+        val call = new FakeClientCall[String, String](List("response"))
+        val options = CallOptions.DEFAULT.withDeadline(Deadline.after(100, TimeUnit.MILLISECONDS))
+        for {
+          exit <- ClientCalls
+            .serverStreaming(channel(call), method, options, ZIO.never, Nil, "request")
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.DeadlineExceeded](exit) &&
+          assertTrue(call.startHeaders.isEmpty) &&
+          assertTrue(call.cancelled.isEmpty)
         }
       } ::
       test("waits for the call to close when interrupted in an uninterruptible region") {
@@ -695,6 +774,20 @@ object ClientCallsTest extends ZIOSpecDefault {
             .exit
         } yield {
           assertErrorIs[Error.PermissionDenied](exit)
+        }
+      } ::
+      test("fails with the deadline when fetching headers takes too long") {
+        val call = new FakeClientCall[String, String](List("response"))
+        val options = CallOptions.DEFAULT.withDeadline(Deadline.after(100, TimeUnit.MILLISECONDS))
+        for {
+          exit <- ClientCalls
+            .bidirectional(channel(call), method, options, ZIO.never, Nil, ZStream("a"))
+            .runCollect
+            .exit
+        } yield {
+          assertErrorIs[Error.DeadlineExceeded](exit) &&
+          assertTrue(call.startHeaders.isEmpty) &&
+          assertTrue(call.cancelled.isEmpty)
         }
       } :: Nil
     },

@@ -19,7 +19,10 @@ import zio.stream.ZStream
  * bidirectional calls, sending and waiting for a response are interruptible
  * regardless, so that a call stops once it fails or has its result.
  * Single-request calls (`unary` and `serverStreaming`) run on the caller's
- * fiber and keep its interruptibility.
+ * fiber and keep its interruptibility, except when a deadline is set: for all
+ * call types, fetching headers under a deadline runs in forked fibers, is
+ * interruptible regardless of the caller's region, and fails with
+ * `DEADLINE_EXCEEDED` if it does not complete in time.
  *
  * Only pulling a request keeps the interruptibility of the call: in an
  * uninterruptible region a request being pulled is left to finish, and sending
@@ -63,7 +66,7 @@ object ClientCalls {
     routing: List[Routing.Parameter[Req]],
     req: Req,
   )(using Trace): ZIO[Any, Error, Res] = ZIO.scoped[Any](for {
-    metadata <- headers.handleStatus
+    metadata <- Routing.fetchHeadersWithinDeadline(headers, Option(options.getDeadline)).handleStatus
     _ <- Routing.setRequestParams(metadata, req, routing)
     call <- newCall(channel, method, options)
     response <- singleRequestUnaryCall(call, metadata, req)
@@ -78,7 +81,7 @@ object ClientCalls {
     req: Req,
   )(using Trace): ZStream[Any, Error, Res] = {
     val start = for {
-      metadata <- headers.handleStatus
+      metadata <- Routing.fetchHeadersWithinDeadline(headers, Option(options.getDeadline)).handleStatus
       _ <- Routing.setRequestParams(metadata, req, routing)
       call <- newCall(channel, method, options)
     } yield (metadata, call)

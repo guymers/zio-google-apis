@@ -301,11 +301,14 @@ object RoutingTest extends ZIOSpecDefault {
           requests = ZStream(Request("first")).tap(_ => pulled.set(true))
           fetch = fetched.set(true).as(headers)
           deadline = Some(Deadline.after(-1, TimeUnit.MILLISECONDS))
-          result <- ZIO.scoped(Routing.setFirstRequestParams(fetch, requests, nameParameter, deadline)).either
+          withParams <- ZIO.scoped(Routing.setFirstRequestParams(fetch, requests, nameParameter, deadline)).either
+          withoutParams <- ZIO.scoped(Routing.setFirstRequestParams(fetch, requests, Nil, deadline)).either
           wasPulled <- pulled.get
           wasFetched <- fetched.get
         } yield {
-          assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
+          assertTrue(withParams.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
+          assertTrue(withoutParams.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
+          assertTrue(withParams.left.toOption.map(_.getDescription) == withoutParams.left.toOption.map(_.getDescription)) &&
           assertTrue(!wasPulled) &&
           assertTrue(!wasFetched)
         }
@@ -345,6 +348,29 @@ object RoutingTest extends ZIOSpecDefault {
         } yield {
           assertTrue(exit.causeOption.flatMap(_.failureOption).map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
           assertTrue(requestArrived)
+        }
+      },
+      test("fails when fetching headers exceeds the deadline after the first request arrives") {
+        for {
+          released <- Ref.make(false)
+          interrupted <- Promise.make[Nothing, Unit]
+          requests = ZStream(Request("first")).ensuring(released.set(true))
+          headers = ZIO.never.onInterrupt(interrupted.succeed(()))
+          deadline = Some(Deadline.after(100, TimeUnit.MILLISECONDS))
+          result <- ZIO.scoped(Routing.setFirstRequestParams(headers, requests, nameParameter, deadline)).either
+          _ <- interrupted.await
+          wasReleased <- released.get
+        } yield {
+          assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED)) &&
+          assertTrue(wasReleased)
+        }
+      },
+      test("fails when fetching headers exceeds the deadline with no parameters") {
+        val deadline = Some(Deadline.after(100, TimeUnit.MILLISECONDS))
+        for {
+          result <- ZIO.scoped(Routing.setFirstRequestParams(ZIO.never, ZStream(Request("first")), Nil, deadline)).either
+        } yield {
+          assertTrue(result.left.toOption.map(_.getCode).contains(Status.Code.DEADLINE_EXCEEDED))
         }
       },
       test("fetches the headers after the first request arrives") {

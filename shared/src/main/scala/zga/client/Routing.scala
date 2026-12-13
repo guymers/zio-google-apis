@@ -63,12 +63,14 @@ object Routing {
    * The header must be set before the gRPC call is made, so this waits for
    * `requests` to emit its first request, and only then fetches `headers`, so
    * that credentials are not held during the wait. gRPC cannot enforce
-   * `deadline` on a call that has not been made yet, so this wait enforces it
-   * instead, in real time as gRPC does: if the first request has not arrived by
-   * then, it fails with `DEADLINE_EXCEEDED`. In an uninterruptible region,
-   * `requests` is not interrupted, so once the deadline has passed it fails
-   * only when the first request arrives, or the requests end, and never if they
-   * wait forever.
+   * `deadline` on a call that has not been made yet, so both the wait and
+   * fetching `headers` enforce it instead, in real time as gRPC does: if the
+   * first request has not arrived or `headers` have not been fetched by then,
+   * it fails with `DEADLINE_EXCEEDED`. In an uninterruptible region, `requests`
+   * is not interrupted, so once the deadline has passed waiting for the first
+   * request fails only when the first request arrives, or the requests end, and
+   * never if they wait forever; by contrast, fetching `headers` is interrupted
+   * at the deadline even in an uninterruptible region.
    *
    * The returned stream matches `requests`. Its resources are released when it
    * ends, or when the enclosing scope closes if it is not run to the end.
@@ -80,11 +82,11 @@ object Routing {
     deadline: Option[Deadline],
   )(using Trace): ZIO[R & Scope, Status, (SafeMetadata, ZStream[R, Status, A])] = {
     if (parameters.isEmpty) {
-      headers.map(_ -> requests)
+      fetchHeadersWithinDeadline(headers, deadline).map(_ -> requests)
     } else {
       ZIO.suspendSucceed {
         if (deadline.exists(_.isExpired)) {
-          ZIO.fail(FirstRequestDeadlineExceeded)
+          ZIO.fail(DeadlineAlreadyExceeded)
         } else {
           for {
             // a scope of its own, so that `requests` release when it ends rather than when the call ends
@@ -92,9 +94,9 @@ object Routing {
             pull <- scope.extend[R](requests.toPull)
             first <- deadline match {
               case None => firstChunk(pull)
-              case Some(d) => firstChunk(pull).raceFirst(deadlineExceeded(d))
+              case Some(d) => firstChunk(pull).raceFirst(deadlineExceeded(d, FirstRequestDeadlineExceeded))
             }
-            metadata <- headers
+            metadata <- fetchHeadersWithinDeadline(headers, deadline)
             _ <- first.flatMap(_.headOption).fold(ZIO.unit)(setRequestParams(metadata, _, parameters))
           } yield {
             val stream = first match {
@@ -108,6 +110,21 @@ object Routing {
     }
   }
 
+  private[client] def fetchHeadersWithinDeadline(
+    headers: ZIO[Any, Status, SafeMetadata],
+    deadline: Option[Deadline],
+  )(using Trace): ZIO[Any, Status, SafeMetadata] = deadline match {
+    case None => headers
+    case Some(d) =>
+      ZIO.suspendSucceed {
+        if (d.isExpired) {
+          ZIO.fail(DeadlineAlreadyExceeded)
+        } else {
+          headers.interruptible.raceFirst(deadlineExceeded(d, HeadersDeadlineExceeded))
+        }
+      }
+  }
+
   private def firstChunk[R, E, A](pull: ZIO[R, Option[E], Chunk[A]])(using Trace): ZIO[R, E, Option[Chunk[A]]] = {
     pull.unsome.flatMap {
       case Some(chunk) if chunk.isEmpty => firstChunk(pull)
@@ -115,12 +132,16 @@ object Routing {
     }
   }
 
+  private val DeadlineAlreadyExceeded = Status.DEADLINE_EXCEEDED.withDescription("deadline exceeded before the call started")
+
   private val FirstRequestDeadlineExceeded = Status.DEADLINE_EXCEEDED.withDescription("deadline exceeded waiting for the first request")
 
+  private val HeadersDeadlineExceeded = Status.DEADLINE_EXCEEDED.withDescription("deadline exceeded fetching headers")
+
   // the live clock, as the deadline is measured in real time, even when a test clock is in use,
-  // and interruptible even in an uninterruptible region, so the sleep stops once the first request arrives
-  private def deadlineExceeded(deadline: Deadline)(using Trace) = {
-    Clock.ClockLive.sleep(remaining(deadline)).interruptible *> ZIO.fail(FirstRequestDeadlineExceeded)
+  // and interruptible even in an uninterruptible region, so the sleep stops once the raced effect completes
+  private def deadlineExceeded(deadline: Deadline, status: Status)(using Trace) = {
+    Clock.ClockLive.sleep(remaining(deadline)).interruptible *> ZIO.fail(status)
   }
 
   private def remaining(deadline: Deadline) = Duration.fromNanos(deadline.timeRemaining(TimeUnit.NANOSECONDS).max(0L))
