@@ -107,6 +107,9 @@ lazy val benchmark = project.in(file("benchmark"))
   .settings(moduleName := "zga-benchmark")
   .settings(noPublishSettings)
   .settings(Seq(
+    // sbt-jmh compiles generated classes into Compile's classDirectory, so sbt 2's
+    // disk cache can snapshot stale JMH classes across benchmark renames or deletions
+    cacheStores := Nil,
     libraryDependencies ++= Seq(
       "com.google.api-ads" % "google-ads-stubs-v26" % "48.3.0",
       "com.google.api.grpc" % "proto-google-cloud-spanner-v1" % "6.128.0",

@@ -131,7 +131,7 @@ object Routing {
    * Parameters are evaluated in order, so a later parameter with the same
    * header key wins ("last one wins").
    */
-  private[client] def requestParams[A](request: A, parameters: List[Parameter[A]]) = {
+  private[zga] def requestParams[A](request: A, parameters: List[Parameter[A]]) = {
     val values = mutable.LinkedHashMap.empty[String, String]
     parameters.foreach(_.extract(request).foreach { case (key, value) => values.update(key, value) })
     Option.when(values.nonEmpty) {
