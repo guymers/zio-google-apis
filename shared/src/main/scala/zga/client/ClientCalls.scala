@@ -209,7 +209,7 @@ object ClientCalls {
     val send = sendOneRequest(call, listener, headers, 1, req, listener.isClosed).handleStatus.catchAll { err =>
       if (listener.isClosed) ZIO.unit else ZIO.fail(err)
     }
-    ZStream.fromZIO(send).drain ++ listener.stream.tap(_ => call.request(1).handleStatus)
+    ZStream.fromZIO(send).drain ++ listener.stream.tap(_ => requestNext(call, listener))
   })
 
   private def streamingRequestStreamingCall[R, Req, Res](
@@ -224,6 +224,15 @@ object ClientCalls {
     ZStream
       .fromZIO(send)
       .drain
-      .merge(listener.streamInterruptible.tap(_ => call.request(1).handleStatus), ZStream.HaltStrategy.Right)
+      .merge(listener.streamInterruptible.tap(_ => requestNext(call, listener)), ZStream.HaltStrategy.Right)
   })
+
+  private def requestNext[Req, Res](
+    call: ZClientCall[Req, Res],
+    listener: StreamingClientCallListener[Res],
+  )(using Trace) = ZIO.unlessDiscard(listener.isClosed) {
+    call.request(1).handleStatus.catchAll { err =>
+      if (listener.isClosed) ZIO.unit else ZIO.fail(err)
+    }
+  }
 }
