@@ -90,6 +90,12 @@ object CommentsTest extends ZIOSpecDefault {
             | * before /\* after
             | */""".stripMargin)
       },
+      test("neutralises unicode escapes") {
+        assertTrue(Comments.formatAsMultiLineComment("""\users \\users \\\u002a/""") ==
+          """/*
+            | * \\users \\users \\\\u002a/
+            | */""".stripMargin)
+      },
     ),
   )
 
