@@ -573,6 +573,13 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(codec.contains("private def _construct_Part4: _root_.test.Message.Part4 = new _root_.test.Message.Part4(")) &&
         assertTrue(!codec.contains("groupCodec"), !generate(fields).contains("groupCodec"))
       },
+      test("a chunk with only collection fields does not bind an unused previous local") {
+        val fields = (1 to 64).map(index => stringField(name = s"field$index", number = index)).toList :+
+          stringField(name = "items", number = 65, label = Label.LABEL_REPEATED)
+        val output = generate(fields)
+        val touchPart2 = output.substring(output.indexOf("private def _touch_Part2("), output.indexOf("private def read0("))
+        assertTrue(!touchPart2.contains("val previous"))
+      },
       test("a codec of deprecated fields does not warn about them") {
         val deprecated = FieldOptions.newBuilder.setDeprecated(true).build()
         assertTrue(generate(List(stringField(options =
