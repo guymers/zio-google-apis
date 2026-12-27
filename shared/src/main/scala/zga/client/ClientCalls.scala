@@ -162,7 +162,7 @@ object ClientCalls {
     restore(req.toPull).flatMap { pull =>
       def loop: ZIO[R, Status, Unit] = restore(pull.unsome).flatMap {
         case None => ZIO.unit
-        case Some(messages) => ZIO.forall(messages)(sender.send).flatMap(ZIO.whenDiscard(_)(loop))
+        case Some(messages) => ZIO.forall(messages)(sender.send).flatMap(if (_) loop else ZIO.unit)
       }
       loop
     }
