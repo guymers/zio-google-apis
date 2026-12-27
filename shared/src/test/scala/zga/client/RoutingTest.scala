@@ -134,6 +134,23 @@ object RoutingTest extends ZIOSpecDefault {
         val trailing = template(variable("routing_id", multi), literal("foo"))
         assertTrue(extract(trailing, "bar/foo") == List("routing_id" -> "bar"))
       },
+      test("handles long slash-filled values without quadratic blowup") {
+        val many = "a/" * 50000
+        val slashes = "/" * 50000
+        val bucket = template(variable("bucket", literal("projects"), single, literal("buckets"), single), multi)
+        val location = template(literal("projects"), single, literal("locations"), variable("location", single), multi)
+        val exactLocation = template(literal("projects"), single, literal("locations"), variable("location", single))
+        val trailingVar = template(variable("table_name", literal("projects"), single, literal("instances"), single, multi))
+        val beforeLiteral = template(variable("routing_id", multi), literal("foo"))
+
+        assertTrue(extract(bucket, s"projects/_/buckets/my-bucket/$many") == List("bucket" -> "projects/_/buckets/my-bucket")) &&
+        assertTrue(extract(bucket, slashes).isEmpty) &&
+        assertTrue(extract(location, s"projects/p/locations/us-central1/$many") == List("location" -> "us-central1")) &&
+        assertTrue(extract(exactLocation, s"projects/p/locations/l/$many").isEmpty) &&
+        assertTrue(extract(trailingVar, s"projects/p/instances/i/$many") == List("table_name" -> s"projects/p/instances/i/$many")) &&
+        assertTrue(extract(beforeLiteral, s"${many}foo") == List("routing_id" -> many.dropRight(1))) &&
+        assertTrue(extract(beforeLiteral, s"${many}bar").isEmpty)
+      },
     ),
     suite("request params metadata")(
       test("sets the header when it is absent") {
