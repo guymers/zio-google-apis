@@ -13,6 +13,7 @@ import zio.stream.ZStream
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import scala.annotation.tailrec
 import scala.collection.mutable
 
 /**
@@ -167,51 +168,79 @@ object Routing {
    * template. Returns an empty list when the value does not match the template.
    */
   private[zga] def extract(template: Template, value: String): List[(String, String)] = {
-    // a limit of -1 keeps trailing empty segments, so "projects/p/" does not
-    // match `projects/*`
-    matchSegments(template.segments, value.split("/", -1).toList).getOrElse(Nil)
+    // a limit of -1 keeps trailing empty segments, so "projects/p/" does not match `projects/*`
+    val segments = value.split("/", -1)
+    matchSegments(template.segments, segments, 0, segments.length).getOrElse(Nil)
   }
 
   // Matching is greedy and left-to-right: every wildcard and variable tries to
   // consume as many segments as possible first, backtracking when the rest of
-  // the template does not match.
-  private def matchSegments(template: List[Segment], value: List[String]): Option[List[(String, String)]] = {
+  // the template does not match. When either side of a `**` or variable has a
+  // fixed segment count, only that single split is tried.
+  private def matchSegments(
+    template: List[Segment],
+    value: Array[String],
+    start: Int,
+    end: Int,
+  ): Option[List[(String, String)]] = {
     template match {
       case Nil =>
-        if (value.isEmpty) Some(Nil) else None
+        if (start == end) Some(Nil) else None
       case Segment.Single :: rest =>
-        value match {
-          case head :: tail if head.nonEmpty => matchSegments(rest, tail)
-          case _ => None
-        }
-      case Segment.Multi :: rest =>
-        (value.length to 0 by -1).view.flatMap(count => matchSegments(rest, value.drop(count))).headOption
+        if (start < end && value(start).nonEmpty) matchSegments(rest, value, start + 1, end) else None
       case Segment.Literal(literal) :: rest =>
-        value match {
-          case head :: tail if head == literal => matchSegments(rest, tail)
-          case _ => None
+        if (start < end && value(start) == literal) matchSegments(rest, value, start + 1, end) else None
+      case Segment.Multi :: Nil =>
+        Some(Nil)
+      case Segment.Multi :: rest =>
+        fixedLength(rest) match {
+          case Some(count) =>
+            if (end - start >= count) matchSegments(rest, value, end - count, end) else None
+          case None =>
+            (end to start by -1).view.flatMap(next => matchSegments(rest, value, next, end)).headOption
         }
       case Segment.Variable(name, pattern) :: rest =>
         // A variable must bind a non-empty value. `**` can match zero segments
         // or a single empty segment (e.g. a trailing slash), but binding the
         // variable to "" would only produce a useless empty request param, so
         // such a match is treated as no match.
-        (value.length to 1 by -1).view
-          .flatMap { count =>
-            val prefix = value.take(count)
-            val bound = prefix.mkString("/")
-            if (bound.isEmpty) {
-              None
-            } else {
-              matchSegments(pattern, prefix).flatMap { bindings =>
-                matchSegments(rest, value.drop(count)).map { remaining =>
-                  (name -> bound) :: bindings ::: remaining
-                }
-              }
+        def matchSplit(next: Int): Option[List[(String, String)]] = {
+          if (next <= start || next > end || (next == start + 1 && value(start).isEmpty)) {
+            None
+          } else {
+            for {
+              bindings <- matchSegments(pattern, value, start, next)
+              remaining <- matchSegments(rest, value, next, end)
+            } yield {
+              val bound = if (next == start + 1) value(start) else value.view.slice(start, next).mkString("/")
+              (name -> bound) :: bindings ::: remaining
             }
           }
-          .headOption
+        }
+
+        fixedLength(pattern) match {
+          case Some(count) =>
+            matchSplit(start + count)
+          case None =>
+            fixedLength(rest) match {
+              case Some(count) => matchSplit(end - count)
+              case None => (end to start + 1 by -1).view.flatMap(matchSplit).headOption
+            }
+        }
     }
+  }
+
+  // Exact segment count when a pattern contains no `**`, or `None` otherwise.
+  private def fixedLength(segments: List[Segment]): Option[Int] = {
+    @tailrec
+    def loop(remaining: List[Segment], total: Int): Option[Int] = remaining match {
+      case Nil => Some(total)
+      case (Segment.Single | Segment.Literal(_)) :: rest => loop(rest, total + 1)
+      case Segment.Variable(_, pattern) :: rest => loop(pattern ::: rest, total)
+      case Segment.Multi :: _ => None
+    }
+
+    loop(segments, 0)
   }
 
   // https://github.com/googleapis/google-cloud-java/blob/gax/v2.86.0/sdk-platform-java/gax-java/gax/src/main/java/com/google/api/gax/rpc/RequestUrlParamsEncoder.java#L76
