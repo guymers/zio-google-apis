@@ -83,6 +83,35 @@ object ErrorTest extends ZIOSpecDefault {
         assertTrue(error.map(_.details) == Some(Chunk.empty)) &&
         assertTrue(error.map(_.unparseableDetails.length) == Some(1))
       },
+      test("bounds unrecognized details while still parsing later known details") {
+        val emptyAny = zga.google.protobuf.Any()
+        val status = zga.google.rpc.Status(
+          code = 8,
+          message = "resource exhausted",
+          details = Chunk.fill(RpcStatus.MaxUnparseableDetails + 10_000)(emptyAny) :+
+            pack("type.googleapis.com/google.rpc.QuotaFailure", quotaFailure),
+        )
+        val error = Error.fromRpcStatus(status).failureOption
+
+        assertTrue(error.map(_.details) == Some(Chunk(quotaFailureDetails))) &&
+        assertTrue(error.map(_.unparseableDetails.length) == Some(RpcStatus.MaxUnparseableDetails)) &&
+        assertTrue(error.exists(_.unparseableDetails.forall(_._2.getStackTrace.isEmpty)))
+      },
+      test("bounds repeated malformed known details") {
+        val malformed = zga.google.protobuf.Any(
+          typeUrl = "google.rpc.Help",
+          value = ByteString.copyFrom(Array[Byte](0x08)),
+        )
+        val status = zga.google.rpc.Status(
+          code = 3,
+          message = "invalid",
+          details = Chunk.fill(RpcStatus.MaxUnparseableDetails + 500)(malformed),
+        )
+        val error = Error.fromRpcStatus(status).failureOption
+
+        assertTrue(error.map(_.details) == Some(Chunk.empty)) &&
+        assertTrue(error.map(_.unparseableDetails.length) == Some(RpcStatus.MaxUnparseableDetails))
+      },
       test("has no trailers and no cause") {
         val error = Error.fromRpcStatus(zga.google.rpc.Status(code = 13)).failureOption
 

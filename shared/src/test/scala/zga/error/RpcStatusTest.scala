@@ -60,17 +60,66 @@ object RpcStatusTest extends ZIOSpecDefault {
 
       assertTrue(RpcStatus.fromTrailers(trailers(status)).map(_.details) == Some(Chunk(quotaFailureDetails)))
     },
-    test("keeps details it cannot parse") {
+    test("keeps details it cannot parse without capturing a stack trace") {
+      val detail = zga.google.protobuf.Any(typeUrl = "type.googleapis.com/example.Unknown", value = ByteString.EMPTY)
       val status = zga.google.rpc.Status(
         code = 3,
         message = "invalid",
-        details = Chunk(zga.google.protobuf.Any(typeUrl = "type.googleapis.com/example.Unknown", value = ByteString.EMPTY)),
+        details = Chunk(detail),
+      )
+
+      val expectedError = RpcStatus.UnhandledTypeUrlException("type.googleapis.com/example.Unknown")
+      val expectedStatus = RpcStatus(
+        code = 3,
+        message = "invalid",
+        details = Chunk.empty,
+        unparseableDetails = Chunk((detail, expectedError)),
+      )
+
+      assertTrue(RpcStatus.fromTrailers(trailers(status)) == Some(expectedStatus)) &&
+      assertTrue(RpcStatus.Details.from(detail) == Left(expectedError)) &&
+      assertTrue(expectedError.getMessage == "Unhandled Google type url: type.googleapis.com/example.Unknown") &&
+      assertTrue(expectedError.getStackTrace.isEmpty)
+    },
+    test("bounds unrecognized details while still parsing later known details") {
+      val count = RpcStatus.MaxUnparseableDetails + 10_000
+      val raw = encode { output =>
+        output.writeInt32(1, 8)
+        output.writeString(2, "resource exhausted")
+        var i = 0
+        while (i < count) {
+          // 2-byte empty Any (0x1A 0x00)
+          output.writeRawByte(0x1a)
+          output.writeRawByte(0x00)
+          i += 1
+        }
+        val packed = pack("type.googleapis.com/google.rpc.QuotaFailure", quotaFailure)
+        output.writeByteArray(3, summon[MessageCodec[zga.google.protobuf.Any]].toByteArray(packed))
+      }
+      val metadata = new Metadata()
+      metadata.put(statusKey, raw)
+
+      val rpcStatus = RpcStatus.fromTrailers(metadata)
+
+      assertTrue(rpcStatus.map(_.details) == Some(Chunk(quotaFailureDetails))) &&
+      assertTrue(rpcStatus.map(_.unparseableDetails.length) == Some(RpcStatus.MaxUnparseableDetails)) &&
+      assertTrue(rpcStatus.exists(_.unparseableDetails.forall(_._2.getStackTrace.isEmpty)))
+    },
+    test("bounds repeated malformed known details") {
+      val malformed = zga.google.protobuf.Any(
+        typeUrl = "google.rpc.Help",
+        value = ByteString.copyFrom(Array[Byte](0x08)),
+      )
+      val status = zga.google.rpc.Status(
+        code = 3,
+        message = "invalid",
+        details = Chunk.fill(RpcStatus.MaxUnparseableDetails + 500)(malformed),
       )
 
       val rpcStatus = RpcStatus.fromTrailers(trailers(status))
 
       assertTrue(rpcStatus.map(_.details) == Some(Chunk.empty)) &&
-      assertTrue(rpcStatus.map(_.unparseableDetails.length) == Some(1))
+      assertTrue(rpcStatus.map(_.unparseableDetails.length) == Some(RpcStatus.MaxUnparseableDetails))
     },
     test("keeps a detail that cannot be converted without failing the whole status") {
       // `Long.MaxValue` seconds with a full second of nanos overflows the
