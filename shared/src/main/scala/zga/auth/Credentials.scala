@@ -1,5 +1,6 @@
 package zga.auth
 
+import com.google.auth.ApiKeyCredentials
 import com.google.auth.Credentials as GoogleAuthCredentials
 import com.google.auth.RequestMetadataCallback
 import com.google.auth.Retryable
@@ -70,11 +71,28 @@ object Credentials {
   }
 }
 
+/**
+ * Adapts a `com.google.auth.Credentials` instance to gRPC
+ * [[io.grpc.CallCredentials]].
+ *
+ * Calls using `OAuth2Credentials` (including `GoogleCredentials` and its
+ * subclasses), `ServiceAccountJwtAccessCredentials`, `JwtCredentials`, or
+ * `ApiKeyCredentials` require a channel with
+ * [[io.grpc.SecurityLevel.PRIVACY_AND_INTEGRITY]] (TLS) and fail with
+ * `UNAUTHENTICATED` otherwise. This is stricter than `grpc-java`'s
+ * `GoogleAuthLibraryCallCredentials`, which only enforces
+ * `PRIVACY_AND_INTEGRITY` for `GoogleCredentials`.
+ *
+ * Custom `com.google.auth.Credentials` subclasses outside those types are
+ * allowed on channels with lower security levels (for example, local plaintext
+ * channels in tests or emulators); callers supplying custom secret-bearing
+ * credentials are responsible for using an encrypted channel.
+ */
 final class Credentials(credentials: GoogleAuthCredentials) {
 
-  // Bearer-token and JWT credentials must only be sent over encrypted channels
+  // Bearer-token, JWT and API key credentials must only be sent over encrypted channels
   private val requirePrivacy = credentials match {
-    case _: OAuth2Credentials | _: ServiceAccountJwtAccessCredentials | _: JwtCredentials => true
+    case _: OAuth2Credentials | _: ServiceAccountJwtAccessCredentials | _: JwtCredentials | _: ApiKeyCredentials => true
     case _ => false
   }
 

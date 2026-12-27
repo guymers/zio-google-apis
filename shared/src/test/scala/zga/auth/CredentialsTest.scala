@@ -1,5 +1,6 @@
 package zga.auth
 
+import com.google.auth.ApiKeyCredentials
 import com.google.auth.Credentials as GoogleAuthCredentials
 import com.google.auth.RequestMetadataCallback
 import com.google.auth.Retryable
@@ -215,7 +216,10 @@ object CredentialsTest extends ZIOSpecDefault {
     suite("requires PRIVACY_AND_INTEGRITY") {
       val token = AccessToken.newBuilder().setTokenValue("secret-token").build()
 
-      def assertRequiresPrivacy(rawCreds: GoogleAuthCredentials) = {
+      def assertRequiresPrivacy(
+        rawCreds: GoogleAuthCredentials,
+        checkSecure: Metadata => Boolean = h => Option(h.get(authorizationKey)).exists(_.startsWith("Bearer ")),
+      ) = {
         val credentials = new Credentials(rawCreds)
         for {
           insecure <- applyCredentials(credentials.callCredentials, securityLevel = SecurityLevel.NONE).either
@@ -224,7 +228,7 @@ object CredentialsTest extends ZIOSpecDefault {
         } yield {
           assertTrue(statusCode(insecure) == Some(Status.Code.UNAUTHENTICATED)) &&
           assertTrue(statusCode(integrityOnly) == Some(Status.Code.UNAUTHENTICATED)) &&
-          assertTrue(Option(secure.get(authorizationKey)).exists(_.startsWith("Bearer ")))
+          assertTrue(checkSecure(secure))
         }
       }
 
@@ -254,6 +258,13 @@ object CredentialsTest extends ZIOSpecDefault {
         } yield {
           serviceAccountResult && jwtResult
         }
+      } ::
+      test("for ApiKeyCredentials") {
+        val apiKeyHeader = Metadata.Key.of("x-goog-api-key", Metadata.ASCII_STRING_MARSHALLER)
+        assertRequiresPrivacy(
+          ApiKeyCredentials.create("secret-api-key"),
+          secure => Option(secure.get(apiKeyHeader)) == Some("secret-api-key"),
+        )
       } :: Nil
     },
     test("fails with UNAUTHENTICATED when authority is missing") {
