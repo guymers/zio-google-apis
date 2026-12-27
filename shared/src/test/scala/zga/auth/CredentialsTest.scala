@@ -291,6 +291,50 @@ object CredentialsTest extends ZIOSpecDefault {
         assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
       }
     },
+    suite("create")(
+      test("applies scopes when GoogleCredentials requires scoping") {
+        val scopedToken = AccessToken.newBuilder().setTokenValue("scoped-token").build()
+        val seenScopes = new AtomicReference[List[String]]()
+        val raw = new GoogleCredentials(GoogleCredentials.newBuilder()) {
+          override def createScopedRequired() = true
+          override def createScoped(scopes: java.util.Collection[String]) = {
+            seenScopes.set(scopes.asScala.toList)
+            GoogleCredentials.create(scopedToken)
+          }
+        }
+        val credentials = Credentials.create(raw, List("scope-a", "scope-b"))
+        for {
+          headers <- applyCredentials(credentials.callCredentials)
+        } yield {
+          assertTrue(seenScopes.get() == List("scope-a", "scope-b")) &&
+          assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer scoped-token"))
+        }
+      },
+      test("ignores scopes when GoogleCredentials does not require scoping") {
+        val originalToken = AccessToken.newBuilder().setTokenValue("original-token").build()
+        val raw = new GoogleCredentials(GoogleCredentials.newBuilder().setAccessToken(originalToken)) {
+          override def createScopedRequired() = false
+          override def createScoped(scopes: java.util.Collection[String]) = {
+            throw new AssertionError("createScoped should not be called")
+          }
+        }
+        val credentials = Credentials.create(raw, List("scope-a"))
+        for {
+          headers <- applyCredentials(credentials.callCredentials)
+        } yield {
+          assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer original-token"))
+        }
+      },
+      test("ignores scopes for non-GoogleCredentials") {
+        val raw = googleCredentials(_ => Map("authorization" -> List("Bearer custom-token")))
+        val credentials = Credentials.create(raw, List("scope-a"))
+        for {
+          headers <- applyCredentials(credentials.callCredentials)
+        } yield {
+          assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer custom-token"))
+        }
+      },
+    ),
     suite("withCallCredentials")(
       test("composes with credentials already on CallOptions") {
         val first = new Metadata

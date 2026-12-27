@@ -34,6 +34,21 @@ object Credentials {
     GoogleCredentials.getApplicationDefault()
   }
 
+  /**
+   * Wraps `credentials` as [[Credentials]], applying `scopes` only when
+   * `credentials` is a [[com.google.auth.oauth2.GoogleCredentials]] whose
+   * `createScopedRequired()` returns `true`.
+   *
+   * Any other credential is used unchanged and `scopes` is ignored. This
+   * matches `gax-java`'s `GoogleCredentialsProvider` so that broad client
+   * default scopes do not widen or override credentials that were already
+   * scoped.
+   *
+   * Do not rely on `scopes` to restrict a credential whose
+   * `createScopedRequired()` is `false`; narrow the credential before passing
+   * it (for example, via `GoogleCredentials.createScoped` where supported) or
+   * use a credential already restricted to the desired scopes.
+   */
   def create(credentials: GoogleAuthCredentials, scopes: List[String]): Credentials = {
 
     // https://github.com/googleapis/google-cloud-java/blob/gax/v2.86.0/sdk-platform-java/gax-java/gax/src/main/java/com/google/api/gax/core/GoogleCredentialsProvider.java#L96

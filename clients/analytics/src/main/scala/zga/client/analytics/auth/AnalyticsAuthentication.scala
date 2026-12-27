@@ -29,6 +29,16 @@ object AnalyticsAuthentication {
     apply(Credentials.create(credentials, scopes))
   }
 
+  /**
+   * Creates authentication from `credentials` with the given `scopes`.
+   *
+   * As in [[Credentials.create]], `scopes` are applied only when `credentials`
+   * is a [[com.google.auth.oauth2.GoogleCredentials]] whose
+   * `createScopedRequired()` returns `true`. Any other credential is used
+   * unchanged and `scopes` is ignored. To restrict such credentials, narrow or
+   * provision them with the desired scopes beforehand rather than relying on
+   * `scopes`.
+   */
   def fromGoogle(credentials: GoogleAuthCredentials, scopes: List[String]): AnalyticsAuthentication = {
     apply(Credentials.create(credentials, scopes))
   }
