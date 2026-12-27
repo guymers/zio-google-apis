@@ -1111,6 +1111,24 @@ object GeneratorTest extends ZIOSpecDefault {
         assertTrue(output.contains("case class `type`(")) &&
         assertTrue(output.contains("_root_.test.`type`"))
       },
+      test("rejects an invalid java_package") {
+        def rejects(pkg: String) = {
+          val file = messageFile(List(stringField()), syntax = "proto3", pkg = "test", javaPackage = Some(pkg))
+          assertTrue(Try(Generator.printFile(file)).isFailure) &&
+          assertTrue(Try(Generator.fileName(file)).isFailure)
+        }
+        rejects("test\ngiven x = 1") &&
+        rejects("test/other") &&
+        rejects("../test") &&
+        rejects("test;object X") &&
+        rejects("test..other") &&
+        rejects("test._.other")
+      },
+      test("escapes keyword package segments") {
+        val output = generate(List(stringField()), javaPackage = Some("com.google.type"))
+        assertTrue(output.contains("package zga.google.`type`\n")) &&
+        assertTrue(output.contains("_root_.zga.google.`type`.Message"))
+      },
     ),
   )
 
