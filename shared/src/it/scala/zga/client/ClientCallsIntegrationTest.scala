@@ -152,6 +152,25 @@ object ClientCallsIntegrationTest extends ZIOSpecDefault {
             assertErrorIs[Error.Unauthenticated](nonRetryableExit)
           }
         }
+      } ::
+      test("rejects a call when combined call credentials produce more than one authorization header") {
+        ZIO.scoped {
+          for {
+            (zchannel, receivedHeaders) <- localEchoChannel(method)
+            serviceCreds = new Credentials(asyncCredentials { (_, _, cb) =>
+              cb.onSuccess(Map("authorization" -> List("Bearer service").asJava).asJava)
+            })
+            userCreds = new Credentials(asyncCredentials { (_, _, cb) =>
+              cb.onSuccess(Map("authorization" -> List("Bearer user").asJava).asJava)
+            })
+            baseOptions = CallOptions.DEFAULT.withCallCredentials(serviceCreds.callCredentials)
+            options = Credentials.withCallCredentials(baseOptions, userCreds.callCredentials)
+            exit <- ClientCalls.unary(zchannel, method, options, Nil, "request").exit
+          } yield {
+            assertErrorIs[Error.Unauthenticated](exit) &&
+            assertTrue(receivedHeaders.get() == null)
+          }
+        }
       } :: Nil
     },
   ) @@ TestAspect.timeout(15.seconds)

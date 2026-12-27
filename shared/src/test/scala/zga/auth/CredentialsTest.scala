@@ -291,22 +291,110 @@ object CredentialsTest extends ZIOSpecDefault {
         assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
       }
     },
-    test("withCallCredentials composes with credentials already on CallOptions") {
-      val first = new Metadata
-      first.put(extraKey, "first")
-      val second = new Metadata
-      second.put(authorizationKey, "Bearer second")
-      val options = Credentials.withCallCredentials(
-        CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(first)),
-        staticCallCredentials(second),
-      )
-      for {
-        headers <- applyCredentials(options.getCredentials)
-      } yield {
-        assertTrue(Option(headers.get(extraKey)) == Some("first")) &&
-        assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer second"))
-      }
-    },
+    suite("withCallCredentials")(
+      test("composes with credentials already on CallOptions") {
+        val first = new Metadata
+        first.put(extraKey, "first")
+        val second = new Metadata
+        second.put(authorizationKey, "Bearer second")
+        val options = Credentials.withCallCredentials(
+          CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(first)),
+          staticCallCredentials(second),
+        )
+        for {
+          headers <- applyCredentials(options.getCredentials)
+        } yield {
+          assertTrue(Option(headers.get(extraKey)) == Some("first")) &&
+          assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer second"))
+        }
+      },
+      test("allows a single authorization header from existing credentials on CallOptions") {
+        val first = new Metadata
+        first.put(authorizationKey, "Bearer first")
+        val second = new Metadata
+        second.put(extraKey, "second")
+        val options = Credentials.withCallCredentials(
+          CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(first)),
+          staticCallCredentials(second),
+        )
+        for {
+          headers <- applyCredentials(options.getCredentials)
+        } yield {
+          assertTrue(Option(headers.get(authorizationKey)) == Some("Bearer first")) &&
+          assertTrue(Option(headers.get(extraKey)) == Some("second"))
+        }
+      },
+      test("allows non-authorization headers with multiple values") {
+        val first = new Metadata
+        first.put(extraKey, "first")
+        val second = new Metadata
+        second.put(extraKey, "second")
+        val options = Credentials.withCallCredentials(
+          CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(first)),
+          staticCallCredentials(second),
+        )
+        for {
+          headers <- applyCredentials(options.getCredentials)
+        } yield {
+          assertTrue(Option(headers.getAll(extraKey)).map(_.asScala.toList) == Some(List("first", "second")))
+        }
+      },
+      test("fails with UNAUTHENTICATED when both credentials produce an authorization header") {
+        val mixedCaseAuthKey = Metadata.Key.of("Authorization", Metadata.ASCII_STRING_MARSHALLER)
+        val first = new Metadata
+        first.put(mixedCaseAuthKey, "Bearer service")
+        val second = new Metadata
+        second.put(authorizationKey, "Bearer user")
+        val options = Credentials.withCallCredentials(
+          CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(first)),
+          staticCallCredentials(second),
+        )
+        for {
+          result <- applyCredentials(options.getCredentials).either
+        } yield {
+          assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
+        }
+      },
+      test("fails with UNAUTHENTICATED when one composed credential produces multiple authorization headers") {
+        val first = new Metadata
+        first.put(authorizationKey, "Bearer first")
+        first.put(authorizationKey, "Bearer second")
+        val second = new Metadata
+        second.put(extraKey, "extra")
+        val options = Credentials.withCallCredentials(
+          CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(first)),
+          staticCallCredentials(second),
+        )
+        for {
+          result <- applyCredentials(options.getCredentials).either
+        } yield {
+          assertTrue(statusCode(result) == Some(Status.Code.UNAUTHENTICATED))
+        }
+      },
+      test("propagates failures from existing or added credentials") {
+        val ok = new Metadata
+        ok.put(extraKey, "ok")
+        val failing: CallCredentials = {
+          (_: CallCredentials.RequestInfo, _: Executor, applier: CallCredentials.MetadataApplier) =>
+            applier.fail(Status.UNAVAILABLE.withDescription("boom"))
+        }
+        val firstFails = Credentials.withCallCredentials(
+          CallOptions.DEFAULT.withCallCredentials(failing),
+          staticCallCredentials(ok),
+        )
+        val secondFails = Credentials.withCallCredentials(
+          CallOptions.DEFAULT.withCallCredentials(staticCallCredentials(ok)),
+          failing,
+        )
+        for {
+          firstResult <- applyCredentials(firstFails.getCredentials).either
+          secondResult <- applyCredentials(secondFails.getCredentials).either
+        } yield {
+          assertTrue(statusCode(firstResult) == Some(Status.Code.UNAVAILABLE)) &&
+          assertTrue(statusCode(secondResult) == Some(Status.Code.UNAVAILABLE))
+        }
+      },
+    ),
     suite("service URI")(
       test("uses https and omits the default port") {
         assertTrue(

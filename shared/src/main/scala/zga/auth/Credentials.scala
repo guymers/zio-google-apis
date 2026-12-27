@@ -44,9 +44,58 @@ object Credentials {
     new Credentials(cred)
   }
 
+  private val AuthorizationKey = Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER)
+
+  /**
+   * Attaches `credentials` to `options`, composing with any call credentials
+   * already present on `options`.
+   *
+   * When `options` already holds call credentials, calls whose combined
+   * metadata contains more than one `authorization` header fail with
+   * `UNAUTHENTICATED` instead of sending ambiguous credentials.
+   */
   def withCallCredentials(options: CallOptions, credentials: CallCredentials): CallOptions = {
-    val combined = Option(options.getCredentials).fold(credentials)(new CompositeCallCredentials(_, credentials))
+    val combined = Option(options.getCredentials).fold(credentials)(rejectMultipleAuthorizations(_, credentials))
     options.withCallCredentials(combined)
+  }
+
+  private def rejectMultipleAuthorizations(first: CallCredentials, second: CallCredentials): CallCredentials = {
+    val composite = new CompositeCallCredentials(first, second)
+    new CallCredentials {
+      override def applyRequestMetadata(
+        requestInfo: CallCredentials.RequestInfo,
+        appExecutor: Executor,
+        applier: CallCredentials.MetadataApplier,
+      ): Unit = {
+        val checkingApplier = new CallCredentials.MetadataApplier {
+          override def apply(headers: Metadata): Unit = {
+            if (hasMultipleAuthorizations(headers)) {
+              applier.fail(
+                Status.UNAUTHENTICATED.withDescription("Combined call credentials produced more than one authorization header"),
+              )
+            } else {
+              applier.apply(headers)
+            }
+          }
+
+          override def fail(status: Status): Unit = applier.fail(status)
+        }
+        composite.applyRequestMetadata(requestInfo, appExecutor, checkingApplier)
+      }
+    }
+  }
+
+  private def hasMultipleAuthorizations(headers: Metadata): Boolean = {
+    val values = headers.getAll(AuthorizationKey)
+    if (values == null) {
+      false
+    } else {
+      val iterator = values.iterator()
+      iterator.hasNext && {
+        val _ = iterator.next()
+        iterator.hasNext
+      }
+    }
   }
 
   private[auth] def parseServiceUri(authority: String, serviceName: String): Either[Status, URI] = {
