@@ -12,6 +12,8 @@ import zio.Chunk
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
+import scala.collection.immutable.TreeMap
+import scala.collection.mutable
 import scala.util.Try
 
 /**
@@ -266,5 +268,25 @@ object MessageCodec {
     var total = 0
     entries.foreachEntry((key, value) => total += sizes.delimited(entrySize(key, value)))
     total
+  }
+
+  /**
+   * Merges entries read into a `TreeMap` builder onto an existing map, keeping
+   * the result a `TreeMap` so colliding keys stay O(n log n) even across
+   * repeated message merges.
+   */
+  private[zga] def mergeMaps[K: Ordering, V](
+    existing: Map[K, V],
+    added: mutable.Builder[(K, V), TreeMap[K, V]],
+  ): Map[K, V] = {
+    if (added == null) existing
+    else if (existing.isEmpty) added.result()
+    else {
+      val existingTree = existing match {
+        case tree: TreeMap[K @unchecked, V @unchecked] => tree
+        case _ => TreeMap.from(existing)
+      }
+      existingTree ++ added.result()
+    }
   }
 }

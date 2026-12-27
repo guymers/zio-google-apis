@@ -497,7 +497,7 @@ object GeneratorTest extends ZIOSpecDefault {
           .build()
         val output = Generator.printFile(Descriptors.FileDescriptor.buildFrom(proto, Array.empty))
         assertTrue(
-          output.contains("""case 10 => if (_labels == null) _labels = _root_.scala.collection.immutable.Map.newBuilder[_root_.scala.Predef.String, _root_.scala.Long]; reader.mapEntry(10, 16, "", 0L)(input.readStringRequireUtf8(), _ => input.readSInt64())((k, v) => _labels += k -> v)"""),
+          output.contains("""case 10 => if (_labels == null) _labels = _root_.scala.collection.immutable.TreeMap.newBuilder[_root_.scala.Predef.String, _root_.scala.Long]; reader.mapEntry(10, 16, "", 0L)(input.readStringRequireUtf8(), _ => input.readSInt64())((k, v) => _labels += k -> v)"""),
         ) &&
         assertTrue(
           trimmed(output).contains(
@@ -506,9 +506,9 @@ object GeneratorTest extends ZIOSpecDefault {
         ) &&
         assertTrue(trimmed(output).contains("val _labels = value.labels\nif (_labels.nonEmpty) {\n_labels.foreachEntry { (k, v) =>")) &&
         assertTrue(output.contains("sizes.writeLength(output)")) &&
-        // entries read are appended to those of the value being merged into
+        // entries read are merged onto those of the value being merged into
         assertTrue(
-          output.contains("labels = if (_labels == null) value.labels else if (value.labels.isEmpty) _labels.result() else value.labels ++ _labels.result()"),
+          output.contains("labels = _root_.zga.common.MessageCodec.mergeMaps(value.labels, _labels)"),
         ) &&
         assertTrue(!output.contains("LabelsEntry"))
       },

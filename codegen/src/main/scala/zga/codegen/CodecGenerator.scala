@@ -569,8 +569,9 @@ private[codegen] object CodecGenerator {
       case _ => (value.typeDefaultValue, s"_ => ${readValue(value)}", s"(k, v) => $variable += k -> v")
     }
     val entrySize = s"${tagSize(key)} + ${valueSize(key, "k")} + ${tagSize(value)} + ${valueSize(value, "v")}"
-    val mapType = s"_root_.scala.collection.immutable.Map[${key.scalaType}, ${value.scalaType}]"
-    val create = createBuilder(variable, s"_root_.scala.collection.immutable.Map.newBuilder[${key.scalaType}, ${value.scalaType}]")
+    // decode into a TreeMap rather than a hash map so colliding keys stay O(n log n)
+    val mapType = s"_root_.scala.collection.immutable.TreeMap[${key.scalaType}, ${value.scalaType}]"
+    val create = createBuilder(variable, s"_root_.scala.collection.immutable.TreeMap.newBuilder[${key.scalaType}, ${value.scalaType}]")
     LeafFragments(
       variable = variable,
       variableType = s"_root_.scala.collection.mutable.Builder[(${key.scalaType}, ${value.scalaType}), $mapType]",
@@ -582,7 +583,7 @@ private[codegen] object CodecGenerator {
           5 * ReadBytes,
         ),
       ),
-      argument = appended(variable, path),
+      argument = s"$MessageCodec.mergeMaps($path, $variable)",
       default = f.scalaDefaultValue,
       size = s"""val $variable = $path
         |if ($variable.nonEmpty) {

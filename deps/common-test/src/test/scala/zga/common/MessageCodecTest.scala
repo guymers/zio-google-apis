@@ -751,6 +751,52 @@ object MessageCodecTest extends ZIOSpecDefault {
         val bytes = entry(true) ++ entry(false)
         assertTrue(MessageCodec[Struct].parseFrom(bytes) == Struct(fields = Map("key" -> Value(kind = Some(Value.Kind.BoolValue(false))))))
       },
+      test("many colliding keys decode without quadratic blowup") {
+        val bits = 15
+        val count = 1 << bits
+        val keys = (0 until count).map(collidingString(_, bits))
+        val firstHash = keys.head.hashCode
+        val bytes = encode { out =>
+          keys.foreach { key =>
+            val entrySize = CodedOutputStream.computeStringSize(1, key) + CodedOutputStream.computeEnumSize(2, Color.RED.value)
+            out.writeTag(1, WireFormat.WIRETYPE_LENGTH_DELIMITED)
+            out.writeUInt32NoTag(entrySize)
+            out.writeString(1, key)
+            out.writeEnum(2, Color.RED.value)
+          }
+        }
+        val decoded = MessageCodec[Maps].parseFrom(bytes)
+        assertTrue(keys.forall(_.hashCode == firstHash)) &&
+        assertTrue(decoded.colors.size == count) &&
+        assertTrue(decoded.colors.get(keys.head).contains(Color.RED)) &&
+        assertTrue(decoded.colors.get(keys.last).contains(Color.RED))
+      },
+      test("merging repeated message occurrences with colliding map keys stays fast") {
+        val bits = 14
+        val count = 1 << bits
+        val keys = (0 until count).map(collidingString(_, bits))
+        val bytes = encode { out =>
+          keys.foreach { key =>
+            val entrySize = CodedOutputStream.computeStringSize(1, key)
+            val structSize = CodedOutputStream.computeTagSize(1) + CodedOutputStream.computeUInt32SizeNoTag(entrySize) + entrySize
+            // Value.struct_value is field 5; Struct.fields is field 1
+            out.writeTag(5, WireFormat.WIRETYPE_LENGTH_DELIMITED)
+            out.writeUInt32NoTag(structSize)
+            out.writeTag(1, WireFormat.WIRETYPE_LENGTH_DELIMITED)
+            out.writeUInt32NoTag(entrySize)
+            out.writeString(1, key)
+          }
+        }
+        val existing = Value(kind =
+          Some(Value.Kind.StructValue(Struct(fields = Map("seed" -> Value(), keys.head -> Value(kind = Some(Value.Kind.BoolValue(true))))))),
+        )
+        val merged = MessageCodec[Value].readFrom(ProtoReader(CodedInputStream.newInstance(bytes)), existing)
+        val fields = merged.kind.collect { case Value.Kind.StructValue(struct) => struct.fields }
+        assertTrue(fields.map(_.size).contains(count + 1)) &&
+        assertTrue(fields.flatMap(_.get("seed")).contains(Value())) &&
+        assertTrue(fields.flatMap(_.get(keys.head)).contains(Value())) &&
+        assertTrue(fields.flatMap(_.get(keys.last)).contains(Value()))
+      },
     ),
     suite("strings")(
       test("a validated string fails to read invalid UTF-8, as protobuf-java does") {
@@ -862,6 +908,17 @@ object MessageCodecTest extends ZIOSpecDefault {
       .setStringValue(value.stringValue)
       .setBytesValue(value.bytesValue)
       .build()
+  }
+
+  // "Aa" and "BB" share the same String.hashCode, so every combination of `bits` pairs hashes identically
+  private def collidingString(n: Int, bits: Int): String = {
+    val sb = new StringBuilder(bits * 2)
+    var i = 0
+    while (i < bits) {
+      val _ = sb.append(if (((n >>> i) & 1) == 0) "Aa" else "BB")
+      i += 1
+    }
+    sb.toString()
   }
 
   private def encode(write: CodedOutputStream => Unit): Array[Byte] = {
