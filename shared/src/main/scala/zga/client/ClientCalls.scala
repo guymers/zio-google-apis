@@ -168,14 +168,20 @@ object ClientCalls {
     }
   }
 
+  // Request 2 messages on unary-response calls so that a server sending more
+  // than one response can deliver it and let the listener reject the protocol
+  // error instead of stalling until the deadline. As in `io.grpc.stub.ClientCalls`,
+  // grpc-java decodes a second response before the listener rejects it; deferring
+  // decoding to the listener would require rewriting the `MethodDescriptor`'s
+  // response marshaller, breaking `ClientInterceptor`s and channels expecting `Res`.
+  private final val UnaryResponseRequests = 2
+
   private def singleRequestUnaryCall[Req, Res](
     call: ZClientCall[Req, Res],
     headers: Metadata,
     req: Req,
   )(using Trace): ZIO[Any, Error, Res] = UnaryClientCallListener.make[Res].flatMap { listener =>
-    // request 2 so that a server that sends more than one response is
-    // able to deliver it, letting the listener reject the protocol error
-    sendOneRequest(call, listener, headers, 2, req, listener.isDone).handleStatus.foldZIO(
+    sendOneRequest(call, listener, headers, UnaryResponseRequests, req, listener.isDone).handleStatus.foldZIO(
       err => if (listener.isDone) listener.result else ZIO.fail(err),
       _ => listener.result,
     )
@@ -186,9 +192,7 @@ object ClientCalls {
     headers: Metadata,
     requests: ZStream[R, Status, Req],
   )(using Trace): ZIO[R, Error, Res] = UnaryClientCallListener.make[Res].flatMap { listener =>
-    // request 2 so that a server that sends more than one response is
-    // able to deliver it, letting the listener reject the protocol error
-    val send = sendRequests(call, listener, headers, 2, requests).handleStatus.catchAll { err =>
+    val send = sendRequests(call, listener, headers, UnaryResponseRequests, requests).handleStatus.catchAll { err =>
       if (listener.isDone) ZIO.unit else ZIO.fail(err)
     }
     // interruptible even in an uninterruptible region
