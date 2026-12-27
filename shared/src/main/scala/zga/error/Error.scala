@@ -247,9 +247,7 @@ object Error {
   }
 
   def fromRpcStatus(status: zga.google.rpc.Status): Cause[Error] = {
-    @threadUnsafe lazy val partitioned = status.details.partitionMap { a =>
-      RpcStatus.Details.from(a).left.map((a, _))
-    }
+    @threadUnsafe lazy val partitioned = RpcStatus.partitionDetails(status.details)
 
     fromStatusParts(
       status = Status.fromCodeValue(status.code),
