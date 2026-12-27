@@ -3,6 +3,8 @@ package zga.codegen
 import zio.test.ZIOSpecDefault
 import zio.test.assertTrue
 
+import scala.util.Try
+
 object UtilsTest extends ZIOSpecDefault {
 
   override val spec = suite("Utils")(
@@ -33,6 +35,25 @@ object UtilsTest extends ZIOSpecDefault {
         assertTrue(Utils.generatedPackageParts("test") == List("test")) &&
         assertTrue(Utils.generatedPackageParts("org.example.api") == List("org", "example", "api")) &&
         assertTrue(Utils.generatedPackageParts("org.example.v1") == List("org", "example", "v1"))
+      },
+      test("accepts an empty package") {
+        assertTrue(Utils.generatedPackageParts("") == Nil)
+      },
+      test("rejects invalid packages") {
+        def parse(pkg: String) = Try(Utils.generatedPackageParts(pkg))
+        assertTrue(parse(" ").isFailure) &&
+        assertTrue(parse(".").isFailure) &&
+        assertTrue(parse(".a").isFailure) &&
+        assertTrue(parse("a.").isFailure) &&
+        assertTrue(parse("a..b").isFailure) &&
+        assertTrue(parse("a\nb").isFailure) &&
+        assertTrue(parse("a/b").isFailure) &&
+        assertTrue(parse("../a").isFailure) &&
+        assertTrue(parse("a;b").isFailure) &&
+        assertTrue(parse("a b").isFailure) &&
+        assertTrue(parse("1a").isFailure) &&
+        assertTrue(parse("a._.b").isFailure) &&
+        assertTrue(parse("com.google.a`b").isFailure)
       },
     ),
     suite("chunkBy")(

@@ -77,6 +77,8 @@ object Utils {
     if (name.isEmpty) "_root_" else s"_root_.$name"
   }
 
+  private val PackageSegment = "[A-Za-z_][A-Za-z0-9_]*".r
+
   /**
    * Maps a Google proto package (`java_package` when set) into the `zga.google`
    * namespace to avoid conflicts with Java proto artifacts, dropping the API
@@ -84,10 +86,18 @@ object Utils {
    * unchanged.
    */
   def generatedPackageParts(pkg: String): List[String] = {
-    pkg.split('.').filter(_.nonEmpty).toList match {
-      case "com" :: "google" :: rest => zgaGoogleParts(rest)
-      case "google" :: rest => zgaGoogleParts(rest)
-      case parts => parts
+    if (pkg.isEmpty) {
+      Nil
+    } else {
+      val parts = pkg.split("\\.", -1).toList
+      if (parts.exists(part => part == "_" || !PackageSegment.matches(part))) {
+        throw IllegalArgumentException(s"invalid package '$pkg'")
+      }
+      parts match {
+        case "com" :: "google" :: rest => zgaGoogleParts(rest)
+        case "google" :: rest => zgaGoogleParts(rest)
+        case other => other
+      }
     }
   }
 
