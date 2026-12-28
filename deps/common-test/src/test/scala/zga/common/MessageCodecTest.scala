@@ -571,12 +571,22 @@ object MessageCodecTest extends ZIOSpecDefault {
         def nest(depth: Int) = (1 to depth).foldLeft(Value()) { (value, _) =>
           Value(kind = Some(Value.Kind.ListValue(ListValue(values = Chunk(value)))))
         }
+        def nestNode(depth: Int) = (1 to depth).foldLeft(Node()) { (child, _) =>
+          Node(child = Some(child))
+        }
         // each level is a Value and a ListValue
-        val shallow = MessageCodec[Value].toByteArray(nest(49))
+        val shallow = MessageCodec[Value].toByteArray(nest(50))
         val deep = MessageCodec[Value].toByteArray(nest(51))
+        // the innermost Node is empty (length 0) right at the recursion limit
+        val emptyAtLimit = MessageCodec[Node].toByteArray(nestNode(100))
+        val emptyPastLimit = MessageCodec[Node].toByteArray(nestNode(101))
         assertTrue(Try(MessageCodec[Value].parseFrom(shallow)).isSuccess) &&
-        assertTrue(Try(MessageCodec[Value].parseFrom(deep)).isFailure) &&
-        assertTrue(Try(pb.Value.parseFrom(deep)).isFailure)
+        assertTrue(isInvalid(Try(MessageCodec[Value].parseFrom(deep)))) &&
+        assertTrue(isInvalid(Try(pb.Value.parseFrom(deep)))) &&
+        assertTrue(Try(MessageCodec[Node].parseFrom(emptyAtLimit)).isSuccess) &&
+        assertTrue(Try(Proto2Java.Node.parseFrom(emptyAtLimit)).isSuccess) &&
+        assertTrue(isInvalid(Try(MessageCodec[Node].parseFrom(emptyPastLimit)))) &&
+        assertTrue(isInvalid(Try(Proto2Java.Node.parseFrom(emptyPastLimit))))
       },
     ),
     suite("closed enums")(
@@ -714,6 +724,35 @@ object MessageCodecTest extends ZIOSpecDefault {
       },
       test("an empty packed field is not written") {
         assertTrue(MessageCodec[Node].toByteArray(Node(packed = Chunk.empty)).isEmpty)
+      },
+      test("empty repeated message elements reuse the shared default instance") {
+        val bytes = encode { out =>
+          // Repeated.messages is field 8
+          (1 to 4).foreach { _ =>
+            out.writeTag(8, WireFormat.WIRETYPE_LENGTH_DELIMITED)
+            out.writeUInt32NoTag(0)
+          }
+        }
+        val decoded = MessageCodec[Repeated].parseFrom(bytes)
+        val default = MessageCodec[Scalars].defaultValue
+        assertTrue(decoded.messages.length == 4) &&
+        assertTrue(decoded.messages.forall(_ eq default))
+      },
+      test("an empty delimited message returns the previous instance without copying") {
+        val zero = encode(_.writeUInt32NoTag(0))
+        val scalars = Scalars(int32Value = 42, stringValue = "existing")
+        val large = Large(part1 = Large.Part1(d1 = 1.5d), part5 = Large.Part5(count = 7L))
+        val scalarsResult = MessageCodec[Scalars].readDelimited(ProtoReader(CodedInputStream.newInstance(zero)), scalars)
+        val largeResult = MessageCodec[Large].readDelimited(ProtoReader(CodedInputStream.newInstance(zero)), large)
+        assertTrue(scalarsResult eq scalars) &&
+        assertTrue(largeResult eq large)
+      },
+      test("a delimited message with a negative length is rejected") {
+        val bytes = encode { out =>
+          out.writeTag(8, WireFormat.WIRETYPE_LENGTH_DELIMITED)
+          out.writeInt32NoTag(-1)
+        }
+        assertTrue(isInvalid(Try(MessageCodec[Repeated].parseFrom(bytes))))
       },
     ),
     suite("map fields")(

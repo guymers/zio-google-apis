@@ -20,10 +20,29 @@ private[zga] final class ProtoReader(val input: CodedInputStream) {
    * the end of it.
    */
   inline def message[T](inline read: => T): T = {
+    checkRecursionLimit()
+    readBounded(input.readRawVarint32())(read)
+  }
+
+  /**
+   * Reads a length delimited message body, returning `previous` without
+   * invoking `read` when the body is empty.
+   */
+  inline def message[T](previous: T)(inline read: => T): T = {
+    checkRecursionLimit()
+    val length = input.readRawVarint32()
+    if (length == 0) previous
+    else readBounded(length)(read)
+  }
+
+  private inline def checkRecursionLimit(): Unit = {
     if (depth >= ProtoReader.RecursionLimit) {
       throw InvalidProtocolBufferException("Protocol message had too many levels of nesting. May be malicious.")
     }
-    val limit = input.pushLimit(input.readRawVarint32())
+  }
+
+  private inline def readBounded[T](length: Int)(inline read: => T): T = {
+    val limit = input.pushLimit(length)
     depth += 1
     val value = read
     input.checkLastTagWas(0)
