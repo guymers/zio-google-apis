@@ -105,12 +105,82 @@ object ErrorTest extends ZIOSpecDefault {
         val status = zga.google.rpc.Status(
           code = 3,
           message = "invalid",
-          details = Chunk.fill(RpcStatus.MaxUnparseableDetails + 500)(malformed),
+          details = Chunk.fill(RpcStatus.MaxParseFailures + 500)(malformed),
         )
         val error = Error.fromRpcStatus(status).failureOption
 
         assertTrue(error.map(_.details) == Some(Chunk.empty)) &&
-        assertTrue(error.map(_.unparseableDetails.length) == Some(RpcStatus.MaxUnparseableDetails))
+        assertTrue(error.map(_.unparseableDetails.length) == Some(RpcStatus.MaxParseFailures))
+      },
+      test("bounds valid known details") {
+        val retryInfo = pack("google.rpc.RetryInfo", zga.google.rpc.RetryInfo())
+        val status = zga.google.rpc.Status(
+          code = 8,
+          message = "resource exhausted",
+          details = Chunk.fill(RpcStatus.MaxDetails + 500)(retryInfo),
+        )
+        val error = Error.fromRpcStatus(status).failureOption
+
+        assertTrue(error.map(_.details.length) == Some(RpcStatus.MaxDetails)) &&
+        assertTrue(error.map(_.unparseableDetails) == Some(Chunk.empty))
+      },
+      test("rejects oversized known details without blocking unknown or later valid details") {
+        val oversizedUnknown = zga.google.protobuf.Any(
+          typeUrl = "type.googleapis.com/example.LargeCustomFailure",
+          value = ByteString.copyFrom(new Array[Byte](RpcStatus.MaxStatusBytes + 1024)),
+        )
+        val oversizedKnown = zga.google.protobuf.Any(
+          typeUrl = "type.googleapis.com/google.rpc.QuotaFailure",
+          value = ByteString.copyFrom(emptyRepeatedMessages(RpcStatus.MaxStatusBytes / 2 + 10)),
+        )
+        val status = zga.google.rpc.Status(
+          code = 8,
+          message = "resource exhausted",
+          details = Chunk(
+            oversizedUnknown,
+            oversizedKnown,
+            pack("type.googleapis.com/google.rpc.QuotaFailure", quotaFailure),
+          ),
+        )
+        val error = Error.fromRpcStatus(status).failureOption
+
+        assertTrue(error.map(_.details) == Some(Chunk(quotaFailureDetails))) &&
+        assertTrue(error.map(_.unparseableDetails.length) == Some(2)) &&
+        assertTrue(error.exists(_.unparseableDetails.forall(_._2.getStackTrace.isEmpty))) &&
+        assertTrue(error.exists(_.unparseableDetails(0)._2.isInstanceOf[RpcStatus.UnhandledTypeUrlException])) &&
+        assertTrue(error.exists(_.unparseableDetails(1)._2.isInstanceOf[RpcStatus.DetailTooLargeException]))
+      },
+      test("bounds total decoded bytes across multiple known details") {
+        val halfPlusBytes = emptyRepeatedMessages(RpcStatus.MaxStatusBytes / 4 + 10)
+        val validHalf = zga.google.protobuf.Any(
+          typeUrl = "type.googleapis.com/google.rpc.QuotaFailure",
+          value = ByteString.copyFrom(halfPlusBytes),
+        )
+        val malformedHalf = zga.google.protobuf.Any(
+          typeUrl = "type.googleapis.com/google.rpc.Help",
+          value = ByteString.copyFrom(halfPlusBytes :+ 0x08.toByte),
+        )
+
+        val twoValidStatus = zga.google.rpc.Status(
+          code = 8,
+          message = "resource exhausted",
+          details = Chunk(validHalf, validHalf),
+        )
+        val twoValidError = Error.fromRpcStatus(twoValidStatus).failureOption
+
+        val malformedThenValidStatus = zga.google.rpc.Status(
+          code = 8,
+          message = "resource exhausted",
+          details = Chunk(malformedHalf, validHalf),
+        )
+        val malformedThenValidError = Error.fromRpcStatus(malformedThenValidStatus).failureOption
+
+        assertTrue(twoValidError.map(_.details.length) == Some(1)) &&
+        assertTrue(twoValidError.map(_.unparseableDetails.length) == Some(1)) &&
+        assertTrue(twoValidError.exists(_.unparseableDetails(0)._2.isInstanceOf[RpcStatus.DetailTooLargeException])) &&
+        assertTrue(malformedThenValidError.map(_.details) == Some(Chunk.empty)) &&
+        assertTrue(malformedThenValidError.map(_.unparseableDetails.length) == Some(2)) &&
+        assertTrue(malformedThenValidError.exists(_.unparseableDetails(1)._2.isInstanceOf[RpcStatus.DetailTooLargeException]))
       },
       test("has no trailers and no cause") {
         val error = Error.fromRpcStatus(zga.google.rpc.Status(code = 13)).failureOption
@@ -130,6 +200,17 @@ object ErrorTest extends ZIOSpecDefault {
       },
     ),
   ) @@ TestAspect.timeout(15.seconds)
+
+  private def emptyRepeatedMessages(count: Int): Array[Byte] = {
+    val bytes = new Array[Byte](count * 2)
+    var i = 0
+    while (i < bytes.length) {
+      bytes(i) = 0x0a
+      bytes(i + 1) = 0x00
+      i += 2
+    }
+    bytes
+  }
 
   private def pack[A](typeUrl: String, value: A)(using messageCodec: MessageCodec[A]) =
     zga.google.protobuf.Any(typeUrl = typeUrl, value = ByteString.copyFrom(messageCodec.toByteArray(value)))
