@@ -113,13 +113,113 @@ object RpcStatusTest extends ZIOSpecDefault {
       val status = zga.google.rpc.Status(
         code = 3,
         message = "invalid",
-        details = Chunk.fill(RpcStatus.MaxUnparseableDetails + 500)(malformed),
+        details = Chunk.fill(RpcStatus.MaxParseFailures + 500)(malformed),
       )
 
       val rpcStatus = RpcStatus.fromTrailers(trailers(status))
 
       assertTrue(rpcStatus.map(_.details) == Some(Chunk.empty)) &&
-      assertTrue(rpcStatus.map(_.unparseableDetails.length) == Some(RpcStatus.MaxUnparseableDetails))
+      assertTrue(rpcStatus.map(_.unparseableDetails.length) == Some(RpcStatus.MaxParseFailures))
+    },
+    test("bounds valid known details") {
+      val retryInfo = pack("google.rpc.RetryInfo", zga.google.rpc.RetryInfo())
+      val status = zga.google.rpc.Status(
+        code = 8,
+        message = "resource exhausted",
+        details = Chunk.fill(RpcStatus.MaxDetails + 50)(retryInfo),
+      )
+
+      val rpcStatus = RpcStatus.fromTrailers(trailers(status))
+
+      assertTrue(rpcStatus.map(_.details.length) == Some(RpcStatus.MaxDetails)) &&
+      assertTrue(rpcStatus.map(_.unparseableDetails) == Some(Chunk.empty))
+    },
+    test("bounds nested elements in known details") {
+      val count = RpcStatus.MaxDetailElements + 50
+      val badRequest = pack(
+        "google.rpc.BadRequest",
+        zga.google.rpc.BadRequest(
+          fieldViolations = Chunk.tabulate(count)(i => zga.google.rpc.BadRequest.FieldViolation(field = s"f$i", description = "bad")),
+        ),
+      )
+      val debugInfo = pack(
+        "google.rpc.DebugInfo",
+        zga.google.rpc.DebugInfo(detail = "trace", stackEntries = Chunk.tabulate(count)(i => s"frame-$i")),
+      )
+      val errorInfo = pack(
+        "google.rpc.ErrorInfo",
+        zga.google.rpc.ErrorInfo(reason = "REASON", domain = "example.com", metadata = (0 until count).map(i => s"k$i" -> s"v$i").toMap),
+      )
+      val help = pack(
+        "google.rpc.Help",
+        zga.google.rpc.Help(
+          links = Chunk.tabulate(count)(i => zga.google.rpc.Help.Link(url = s"https://example.com/$i", description = "doc")),
+        ),
+      )
+      val preconditionFailure = pack(
+        "google.rpc.PreconditionFailure",
+        zga.google.rpc.PreconditionFailure(
+          violations = Chunk.tabulate(count)(i => zga.google.rpc.PreconditionFailure.Violation(`type` = "T", subject = s"s$i", description = "d")),
+        ),
+      )
+      val quotaFailurePayload = emptyRepeatedMessages(RpcStatus.MaxDetailElements + 5_000)
+      val bigQuotaFailure = zga.google.protobuf.Any(
+        typeUrl = "type.googleapis.com/google.rpc.QuotaFailure",
+        value = ByteString.copyFrom(quotaFailurePayload),
+      )
+
+      val status = zga.google.rpc.Status(
+        code = 3,
+        message = "invalid",
+        details = Chunk(badRequest, debugInfo, errorInfo, help, preconditionFailure, bigQuotaFailure),
+      )
+      val details = RpcStatus.fromTrailers(trailers(status)).map(_.details).getOrElse(Chunk.empty)
+
+      assertTrue(details.length == 6) &&
+      assertTrue(details.collect { case d: RpcStatus.Details.BadRequest => d.fieldViolations.length } == Chunk(RpcStatus.MaxDetailElements)) &&
+      assertTrue(details.collect { case d: RpcStatus.Details.DebugInfo => d.stackEntries.length } == Chunk(RpcStatus.MaxDetailElements)) &&
+      assertTrue(details.collect { case d: RpcStatus.Details.ErrorInfo => d.metadata.size } == Chunk(RpcStatus.MaxDetailElements)) &&
+      assertTrue(details.collect { case d: RpcStatus.Details.Help => d.links.length } == Chunk(RpcStatus.MaxDetailElements)) &&
+      assertTrue(details.collect { case d: RpcStatus.Details.PreconditionFailure => d.violations.length } == Chunk(RpcStatus.MaxDetailElements)) &&
+      assertTrue(details.collect { case d: RpcStatus.Details.QuotaFailure => d.violations.length } == Chunk(RpcStatus.MaxDetailElements))
+    },
+    test("skips an oversized status trailer while preserving raw trailers on Error") {
+      // 2-byte empty Violation entries exceeding MaxStatusBytes
+      val hugeQuotaFailure = zga.google.protobuf.Any(
+        typeUrl = "type.googleapis.com/google.rpc.QuotaFailure",
+        value = ByteString.copyFrom(emptyRepeatedMessages(RpcStatus.MaxStatusBytes / 2 + 100)),
+      )
+      val status = zga.google.rpc.Status(
+        code = 8,
+        message = "resource exhausted",
+        details = Chunk(hugeQuotaFailure),
+      )
+      val rpcTrailers = trailers(status)
+
+      val parsed = RpcStatus.fromTrailers(rpcTrailers)
+      val error = Error.fromStatusAndTrailers(Status.RESOURCE_EXHAUSTED, rpcTrailers).failureOption
+
+      assertTrue(parsed.isEmpty) &&
+      assertTrue(error.map(_.code) == Some(Status.Code.RESOURCE_EXHAUSTED)) &&
+      assertTrue(error.map(_.details) == Some(Chunk.empty)) &&
+      assertTrue(error.map(_.unparseableDetails) == Some(Chunk.empty)) &&
+      assertTrue(error.exists(_.trailers.get(statusKey).length > RpcStatus.MaxStatusBytes))
+    },
+    test("rejects an oversized known detail in Details.from without capturing a stack trace") {
+      val payload = emptyRepeatedMessages(RpcStatus.MaxStatusBytes / 2 + 1)
+      val detail = zga.google.protobuf.Any(
+        typeUrl = "type.googleapis.com/google.rpc.QuotaFailure",
+        value = ByteString.copyFrom(payload),
+      )
+
+      val expectedError = RpcStatus.DetailTooLargeException(
+        typeUrl = detail.typeUrl,
+        size = payload.length,
+        maxSize = RpcStatus.MaxStatusBytes,
+      )
+
+      assertTrue(RpcStatus.Details.from(detail) == Left(expectedError)) &&
+      assertTrue(expectedError.getStackTrace.isEmpty)
     },
     test("keeps a detail that cannot be converted without failing the whole status") {
       // `Long.MaxValue` seconds with a full second of nanos overflows the
@@ -192,6 +292,17 @@ object RpcStatusTest extends ZIOSpecDefault {
     write(output)
     output.flush()
     buffer.toByteArray
+  }
+
+  private def emptyRepeatedMessages(count: Int): Array[Byte] = {
+    val bytes = new Array[Byte](count * 2)
+    var i = 0
+    while (i < bytes.length) {
+      bytes(i) = 0x0a
+      bytes(i + 1) = 0x00
+      i += 2
+    }
+    bytes
   }
 
   private def trailers(status: zga.google.rpc.Status) = {
