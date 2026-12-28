@@ -87,7 +87,7 @@ object MessageCodec {
 
     private[zga] def readDelimited(reader: ProtoReader): T = codec.readDelimited(reader, codec.defaultValue)
 
-    private[zga] def readDelimited(reader: ProtoReader, previous: T): T = reader.message(codec.readFrom(reader, previous))
+    private[zga] def readDelimited(reader: ProtoReader, previous: T): T = reader.message(previous)(codec.readFrom(reader, previous))
 
     private[zga] def readDelimited(reader: ProtoReader, previous: Option[T]): T = previous match {
       case Some(value) => codec.readDelimited(reader, value)
