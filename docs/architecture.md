@@ -4,6 +4,7 @@ Generates Scala 3 case-class messages and ZIO gRPC clients from Google protobuf 
 
 ### Module Structure
 
+- **adsFieldRefresh** - unpublished tool in `tools/ads-field-refresh` that refreshes the Ads client’s GAQL field catalogue
 - **benchmark** - [JMH](https://github.com/openjdk/jmh) benchmarks of the generated codecs
 - **codegen** - protoc plugin that generates Scala messages/enums and [ZIO](https://github.com/zio/zio) gRPC clients
 - **common** - generated Google common protos, only those listed in `commonProtos` in `build.sbt`, the `MessageCodec` runtime, and the hand-written `java.time` codecs of `Timestamp` and `Duration`

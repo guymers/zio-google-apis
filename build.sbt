@@ -78,7 +78,7 @@ lazy val noPublishSettings = Seq(
 lazy val root = project.in(file("."))
   .settings(name := "zio-google-apis")
   .settings(noPublishSettings)
-  .aggregate(codegen)
+  .aggregate(codegen, adsFieldRefresh)
   .aggregate(shared, sharedIT, common, commonTest, iam)
   .aggregate(
     ads,
@@ -227,6 +227,16 @@ def clientIT(name: String) = itProject(name, directory = Some("clients"))
 val longrunningServicesOnly = Map("services_only" -> "google/longrunning/operations.proto")
 
 lazy val ads = client("ads", classPrefix = "Ads", pkgName = "ads", extraOptions = longrunningServicesOnly)
+
+lazy val adsFieldRefresh = project.in(file("tools/ads-field-refresh"))
+  .settings(moduleName := "zga-ads-field-refresh")
+  .settings(noPublishSettings)
+  .settings(
+    Compile / run / fork := true,
+    Compile / run / baseDirectory := (ads / baseDirectory).value,
+  )
+  .dependsOn(ads)
+  .disablePlugins(MimaPlugin)
 
 lazy val analytics = client("analytics", classPrefix = "Analytics", pkgName = "analytics", extraOptions = longrunningServicesOnly)
 

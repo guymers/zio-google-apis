@@ -18,6 +18,6 @@ Best practices in [scala](docs/scala.md)
 - run one command per `sbt` call
 - sbt 2 caches aggressively, if a command returns successfully everything is up to date
 - `sbt test` is incremental: it runs only tests that failed before, never ran, or whose dependencies changed, so it can print `No tests to run` and still succeed. Use `sbt testFull`, or name classes with `testOnly`, when you need a real run
-- code that uses a macro is not recompiled when only the body of the macro changes, so its tests can pass or fail against the old macro, even with `sbt testFull`. After editing `SelectionMacro.scala` run `sbt commonTest/clean` before testing
+- code that uses a macro is not recompiled when only the body of the macro changes, so its tests can pass or fail against the old macro, even with `sbt testFull`. After editing `SelectionMacro.scala` run `sbt commonTest/clean` before testing, and `sbt ads/clean` and `sbt benchmark/clean` to rebuild its other users
 - format with `sbt scalafmtAll`, not `scalafmtCheck` followed by `scalafmtOnly`: `scalafmtOnly` resolves paths against the project base directory (e.g. `shared/`), not the repository root
 - when piping `sbt` output to `tail`/`head`, prefix the command with `set -o pipefail`, otherwise a failing build can look like exit code 0
