@@ -325,8 +325,13 @@ object Generator {
       case MessageMember.Oneof(oneof) => (s"_root_.scala.Option[${oneof.scalaType}]", "_root_.scala.None", false)
       case MessageMember.Group(name, _, _) => (s"${m.scalaPath}.$name", s"${m.scalaPath}.$name()", false)
     }
+    val protoName = member match {
+      case MessageMember.Field(field) => FieldNames.protoNameAnnotation(field.getName, field.scalaName)
+      case _ => None
+    }
     val default = if (member.hasDefault) s" = $defaultValue" else ""
     List(
+      protoName,
       Option.when(deprecated)(deprecatedAnnotation),
       Some(s"${Utils.escapeScalaKeyword(member.scalaName)}: $scalaType$default,"),
     ).flatten
@@ -477,6 +482,7 @@ object Generator {
     val cases = fields.map { field =>
       val doc = List(
         field.comment.map(Comments.formatAsScaladoc(_, ListMap.empty)),
+        FieldNames.protoNameAnnotation(field.getName, field.oneofCaseName.stripPrefix("`").stripSuffix("`")),
         Option.when(field.getOptions.getDeprecated)(deprecatedAnnotation),
       ).flatten.mkString("\n")
       val prefix = if (doc.isEmpty) "" else s"$doc\n"

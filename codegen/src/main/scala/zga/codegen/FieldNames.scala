@@ -1,6 +1,7 @@
 package zga.codegen
 
 import com.google.protobuf.Descriptors
+import zga.common.ProtoNameDerivation
 
 import java.util.Locale
 
@@ -52,6 +53,20 @@ private[codegen] object FieldNames {
       i += 1
     }
     builder.toString
+  }
+
+  /**
+   * Generates `@ProtoName` only when `Selection` cannot recover the original
+   * proto name from the Scala name of a field or oneof member.
+   *
+   * For example, both `version_4_name` and `version4_name` become
+   * `version4Name`. `Selection` derives `version4_name`, so only
+   * `version_4_name` needs the annotation.
+   */
+  def protoNameAnnotation(protoName: String, scalaName: String): Option[String] = {
+    Option.when(ProtoNameDerivation.derive(scalaName) != protoName) {
+      s"@_root_.zga.common.ProtoName(${Utils.escapeScalaString(protoName)})"
+    }
   }
 
   def isScalaIdentifier(name: String): Boolean = {
