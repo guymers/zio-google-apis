@@ -78,3 +78,12 @@ message Interleaved {
   }
   int32 second = 2;
 }
+
+// fields whose proto names cannot be derived from their Scala names
+message Names {
+  string version_4_name = 1;
+  oneof choice {
+    string choice_4_name = 2;
+    string plain_name = 3;
+  }
+}

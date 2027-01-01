@@ -135,6 +135,8 @@ lazy val codegen = project.in(file("codegen"))
       "com.google.protobuf" % "protobuf-java" % protobufVersion,
       "com.google.api.grpc" % "proto-google-common-protos" % googleCommonProtosVersion,
     ),
+    // the proto name derivation is compiled into both codegen and common, so they cannot disagree
+    Compile / unmanagedSources += (ThisBuild / baseDirectory).value / "deps" / "common" / "src" / "main" / "scala" / "zga" / "common" / "ProtoNameDerivation.scala",
     assembly / mainClass := Some("zga.codegen.Plugin"),
     // the script is written into `target`, which sbt excludes from the cache input as a transient
     // key, so caching it could restore a stale path; writing it is cheap, so run it every time

@@ -66,6 +66,14 @@ HotSpot never JIT compiles a method of more than 8000 bytes of bytecode. The gen
 
 A codec whose `serializedSize` and `writeTo` are split is moved to a file of its own, to keep the message's file smaller. Its object is named after the message and the messages it is nested in, so the codec of `Outer.Inner` is `OuterInnerMessageCodec`.
 
+### Selections
+
+`zga.common.Selection` reads a subset of a message's fields without creating the message.
+
+At compile time, a macro inspects the selection function to identify which fields it reads. It derives each field's proto name from its Scala name unless a `@ProtoName` annotation supplies the original name. For example, `googleAnalytics4Settings` needs the annotation to preserve the underscore before `4` in `google_analytics_4_settings`.
+
+When the selection is created, the reader determines each field's number and wire type by encoding a message with only that field set and reading its tag. This keeps the generated JARs smaller by avoiding a field metadata table for every message.
+
 ### Oneofs
 
 A proto `oneof` becomes a nested sealed trait with a case class per member field, and a single `Option` case class parameter:

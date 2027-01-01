@@ -289,6 +289,18 @@ object GeneratorTest extends ZIOSpecDefault {
       test("keeps the proto name when the camel cased name would not be a valid identifier") {
         assertTrue(scalaNames("_1foo") == List("_1foo"))
       },
+      test("annotates only a field whose proto name cannot be derived from its Scala name") {
+        val output = generate(List(
+          stringField(name = "resource_type"),
+          stringField(name = "analytics_4_settings", number = 2),
+          stringField(name = "RAM", number = 3),
+        ))
+        assertTrue(output.contains("""  @_root_.zga.common.ProtoName("analytics_4_settings")
+          |  analytics4Settings: _root_.scala.Predef.String = "",""".stripMargin)) &&
+        assertTrue(output.contains("""  @_root_.zga.common.ProtoName("RAM")
+          |  ram: _root_.scala.Predef.String = "",""".stripMargin)) &&
+        assertTrue(output.split("ProtoName").length == 3)
+      },
       test("rejects fields that convert to the same Scala name") {
         val generated = Try(generate(List(
           stringField(name = "foo_bar"),

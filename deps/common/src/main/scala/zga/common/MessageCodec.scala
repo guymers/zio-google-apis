@@ -119,27 +119,29 @@ object MessageCodec {
   def marshaller[T](using codec: MessageCodec[T]): MethodDescriptor.Marshaller[T] = new MethodDescriptor.Marshaller[T] {
     override def stream(value: T) = new KnownLengthInputStream(codec.toByteArray(value))
 
-    // https://github.com/grpc/grpc-java/blob/v1.85.1/protobuf-lite/src/main/java/io/grpc/protobuf/lite/ProtoLiteUtils.java#L167
-    override def parse(stream: InputStream) = try {
-      val size = stream match {
-        case _: KnownLength => stream.available()
-        case _ => -1
-      }
-      if (size == 0) codec.defaultValue
-      else {
-        val input = if (size > 0 && size <= MaxBufferedSize) {
-          val buffer = readFully(stream, size)
-          CodedInputStream.newInstance(buffer, 0, size)
-        } else CodedInputStream.newInstance(stream)
-        input.setSizeLimit(Int.MaxValue)
-        codec.parse(input)
-      }
-    } catch {
-      case e: InvalidProtocolBufferException =>
-        throw Status.INTERNAL.withDescription("Invalid protobuf byte sequence").withCause(e).asRuntimeException()
-      case e: IOException =>
-        throw new RuntimeException(e)
+    override def parse(stream: InputStream) = parseStream(stream, codec.defaultValue)(codec.parse(_))
+  }
+
+  // https://github.com/grpc/grpc-java/blob/v1.85.1/protobuf-lite/src/main/java/io/grpc/protobuf/lite/ProtoLiteUtils.java#L167
+  private[zga] def parseStream[T](stream: InputStream, empty: => T)(parse: CodedInputStream => T): T = try {
+    val size = stream match {
+      case _: KnownLength => stream.available()
+      case _ => -1
     }
+    if (size == 0) empty
+    else {
+      val input = if (size > 0 && size <= MaxBufferedSize) {
+        val buffer = readFully(stream, size)
+        CodedInputStream.newInstance(buffer, 0, size)
+      } else CodedInputStream.newInstance(stream)
+      input.setSizeLimit(Int.MaxValue)
+      parse(input)
+    }
+  } catch {
+    case e: InvalidProtocolBufferException =>
+      throw Status.INTERNAL.withDescription("Invalid protobuf byte sequence").withCause(e).asRuntimeException()
+    case e: IOException =>
+      throw new RuntimeException(e)
   }
 
   // gRPC frames a stream of known length without first buffering it to find the length
