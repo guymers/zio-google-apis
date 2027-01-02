@@ -8,6 +8,7 @@ import io.grpc.KnownLength
 import io.grpc.MethodDescriptor
 import io.grpc.Status
 import zio.Chunk
+import zio.ChunkBuilder
 
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -84,6 +85,15 @@ object MessageCodec {
       sizes.writeLength(output)
       codec.writeTo(output, value, sizes)
     }
+
+    private[zga] def repeatedSize(values: Chunk[T], tagSize: Int, sizes: Sizes): Int =
+      values.length * tagSize + dataSize(values)(v => codec.delimitedSize(v, sizes))
+
+    private[zga] def writeRepeated(output: CodedOutputStream, number: Int, values: Chunk[T], sizes: Sizes): Unit =
+      writeEach(values) { v =>
+        output.writeTag(number, com.google.protobuf.WireFormat.WIRETYPE_LENGTH_DELIMITED)
+        codec.writeDelimited(output, v, sizes)
+      }
 
     private[zga] def readDelimited(reader: ProtoReader): T = codec.readDelimited(reader, codec.defaultValue)
 
@@ -171,6 +181,15 @@ object MessageCodec {
     }
     buffer
   }
+
+  private[zga] def repeatedStringSize(values: Chunk[String], tagSize: Int): Int =
+    values.length * tagSize + dataSize(values)(v => CodedOutputStream.computeStringSizeNoTag(v))
+
+  private[zga] def writeRepeatedString(output: CodedOutputStream, number: Int, values: Chunk[String]): Unit =
+    writeEach(values)(v => output.writeString(number, v))
+
+  private[zga] def append[A](previous: Chunk[A], builder: ChunkBuilder[A]): Chunk[A] =
+    if (builder == null) previous else if (previous.isEmpty) builder.result() else previous ++ builder.result()
 
   /**
    * The total size of the values of a variable width type, without tags.
