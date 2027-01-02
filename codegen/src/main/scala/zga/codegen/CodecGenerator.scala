@@ -470,15 +470,12 @@ private[codegen] object CodecGenerator {
       cases = List(ReadCase(tag(f), s"$variable = $read", ReadBytes)),
       argument = variable,
       default = ScalaNone,
-      size = s"""$path match {
-        |  case $ScalaSome(v) => size += ${tagSize(f)} + ${valueSize(f, "v")}
-        |  case $ScalaNone => ()
+      size = s"""if ($path.isDefined) {
+        |  size += ${tagSize(f)} + ${valueSize(f, s"$path.get")}
         |}""".stripMargin,
-      write = s"""$path match {
-        |  case $ScalaSome(v) =>
-        |    ${writeTag(f)}
-        |    ${writeValue(f, "v")}
-        |  case $ScalaNone => ()
+      write = s"""if ($path.isDefined) {
+        |  ${writeTag(f)}
+        |  ${writeValue(f, s"$path.get")}
         |}""".stripMargin,
       writeBytes = WriteBytes,
     )
@@ -506,7 +503,17 @@ private[codegen] object CodecGenerator {
       case None => s"$MessageCodec.${dataSizeMethod(f)}($variable)(v => ${valueSize(f, "v")})"
     }
     val writeEach = s"$MessageCodec.${writeEachMethod(f)}"
-    val (size, write) = if (f.isPacked) {
+    val (size, write) = if (f.getType == Type.MESSAGE) {
+      (
+        s"size += ${messageCodec(f)}.repeatedSize($path, ${tagSize(f)}, sizes)",
+        s"${messageCodec(f)}.writeRepeated(output, ${f.getNumber}, $path, sizes)",
+      )
+    } else if (f.getType == Type.STRING) {
+      (
+        s"size += $MessageCodec.repeatedStringSize($path, ${tagSize(f)})",
+        s"$MessageCodec.writeRepeatedString(output, ${f.getNumber}, $path)",
+      )
+    } else if (f.isPacked) {
       (
         s"""val $variable = $path
           |if ($variable.nonEmpty) {
@@ -539,7 +546,7 @@ private[codegen] object CodecGenerator {
       variableType = builderType,
       initial = "null",
       cases = ReadCase(tag(f), s"$create; $add", ReadBytes) :: packedCase.toList,
-      argument = appended(variable, path),
+      argument = s"$MessageCodec.append($path, $variable)",
       default = f.scalaDefaultValue,
       size = size,
       write = write,
@@ -605,9 +612,6 @@ private[codegen] object CodecGenerator {
   }
 
   private def createBuilder(builder: String, newBuilder: String) = s"if ($builder == null) $builder = $newBuilder"
-
-  private def appended(builder: String, path: String) =
-    s"if ($builder == null) $path else if ($path.isEmpty) $builder.result() else $path ++ $builder.result()"
 
   /**
    * A oneof, its set member written whenever it is set, by the member's case

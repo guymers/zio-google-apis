@@ -391,16 +391,14 @@ object GeneratorTest extends ZIOSpecDefault {
         // a message read again merges into the previous value
         assertTrue(output.contains("var _nested: _root_.scala.Option[_root_.test.Message] = value.nested")) &&
         assertTrue(output.contains("case 18 => _nested = _root_.scala.Some(_root_.test.Message.messageCodec.readDelimited(reader, _nested))")) &&
-        assertTrue(output.contains("_root_.test.Message.messageCodec.writeDelimited(output, v, sizes)"))
+        assertTrue(output.contains("_root_.test.Message.messageCodec.writeDelimited(output, value.nested.get, sizes)"))
       },
       test("a field with presence is written whenever it is set") {
         val output = generate(List(stringField()), syntax = "proto2")
         assertTrue(trimmed(output).contains(
-          """value.name match {
-            |case _root_.scala.Some(v) =>
+          """if (value.name.isDefined) {
             |output.writeTag(1, 2)
-            |output.writeStringNoTag(v)
-            |case _root_.scala.None => ()
+            |output.writeStringNoTag(value.name.get)
             |}""".stripMargin,
         ))
       },
@@ -440,12 +438,17 @@ object GeneratorTest extends ZIOSpecDefault {
         ) &&
         // no element read keeps the value being merged into
         assertTrue(output.contains(
-          "numbers = if (_numbers == null) value.numbers else if (value.numbers.isEmpty) _numbers.result() else value.numbers ++ _numbers.result()",
+          "numbers = _root_.zga.common.MessageCodec.append(value.numbers, _numbers)",
         )) &&
         assertTrue(!output.contains("reader.packed(_names")) &&
-        assertTrue(
-          trimmed(output).contains("\nval _names = value.names\nif (_names.nonEmpty) {\n_root_.zga.common.MessageCodec.writeEach(_names) { v =>\noutput.writeTag(2, 2)\n"),
-        )
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.repeatedStringSize(value.names, 1)")) &&
+        assertTrue(output.contains("_root_.zga.common.MessageCodec.writeRepeatedString(output, 2, value.names)"))
+      },
+      test("repeated messages use the tag size for sizing and the field number for writing") {
+        val nested = messageField(None).toBuilder.setLabel(Label.LABEL_REPEATED).setNumber(16).build()
+        val output = generate(List(nested))
+        assertTrue(output.contains("_root_.test.Message.messageCodec.repeatedSize(value.nested, 2, sizes)")) &&
+        assertTrue(output.contains("_root_.test.Message.messageCodec.writeRepeated(output, 16, value.nested, sizes)"))
       },
       test("proto2 packs repeated scalars only when asked to") {
         val packed = FieldOptions.newBuilder.setPacked(true).build()
