@@ -9,8 +9,13 @@ import com.google.ads.googleads.v26.services.SearchGoogleAdsResponse as JavaSear
 import org.openjdk.jmh.annotations.*
 import zga.benchmark.SearchGoogleAdsResponseBenchmark.JavaResponse
 import zga.benchmark.SearchGoogleAdsResponseBenchmark.Page
+import zga.benchmark.SearchGoogleAdsResponseBenchmark.SelectedRow
 import zga.common.MessageCodec
+import zga.common.Selection
+import zga.common.Selection.*
+import zga.google.ads.services.GoogleAdsRow as SelectedGoogleAdsRow
 import zga.google.ads.services.SearchGoogleAdsResponse
+import zio.Chunk
 
 import java.util.concurrent.TimeUnit
 
@@ -41,10 +46,45 @@ class SearchGoogleAdsResponseBenchmark {
   def decode(page: Page): SearchGoogleAdsResponse = codec.parseFrom(page.bytes)
 
   @Benchmark
+  def decodeSelection(page: Page): Chunk[SelectedRow] = SelectedRow.selection.parseFrom(page.bytes)
+
+  @Benchmark
   def decodeJava(page: Page): JavaSearchGoogleAdsResponse = JavaSearchGoogleAdsResponse.parseFrom(page.bytes)
 }
 
 object SearchGoogleAdsResponseBenchmark {
+
+  case class SelectedRow(
+    id: Option[Long],
+    name: Option[String],
+    status: Option[zga.google.ads.enums.CampaignStatusEnum.CampaignStatus],
+    clicks: Option[Long],
+    impressions: Option[Long],
+    costMicros: Option[Long],
+    conversions: Option[Double],
+    ctr: Option[Double],
+    averageCpc: Option[Double],
+    date: Option[String],
+  )
+  object SelectedRow {
+
+    private val row = Selection[SelectedGoogleAdsRow] { row =>
+      apply(
+        id = row.campaign.?.id,
+        name = row.campaign.?.name,
+        status = row.campaign.?.status,
+        clicks = row.metrics.?.clicks,
+        impressions = row.metrics.?.impressions,
+        costMicros = row.metrics.?.costMicros,
+        conversions = row.metrics.?.conversions,
+        ctr = row.metrics.?.ctr,
+        averageCpc = row.metrics.?.averageCpc,
+        date = row.segments.?.date,
+      )
+    }
+
+    private[benchmark] val selection = Selection[SearchGoogleAdsResponse](_.results.as(row))
+  }
 
   /**
    * The page that the benchmarks encode or decode, built once per fork and
